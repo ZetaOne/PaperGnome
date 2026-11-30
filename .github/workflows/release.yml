@@ -26,11 +26,18 @@ jobs:
       - id: rel
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --title "PaperGnome ${TAG#v}" --notes-file .github/release-notes.md
+          # Reuse the release for this tag if it exists (e.g. a rebuild), otherwise create a draft.
+          # Take the id from the create response: the release list can lag right after creation.
+          ID=$(gh api "repos/$REPO/releases" --paginate --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          if [ -z "$ID" ]; then
+            ID=$(gh api -X POST "repos/$REPO/releases" -f tag_name="$TAG" -f name="PaperGnome ${TAG#v}" \
+                 -F draft=true -f body="$(cat .github/release-notes.md)" --jq .id)
           fi
-          echo "id=$(gh api repos/${{ github.repository }}/releases --jq ".[] | select(.tag_name==\"$TAG\") | .id")" >> "$GITHUB_OUTPUT"
+          if [ -z "$ID" ]; then echo "::error::Could not find or create the release for $TAG"; exit 1; fi
+          echo "Release id: $ID"
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
 
   desktop:
     needs: create-release
