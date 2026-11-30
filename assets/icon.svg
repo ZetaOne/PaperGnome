@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3584e4"/><stop offset="1" stop-color="#1c5fb8"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <!-- book/paper stack -->
+  <rect x="250" y="600" width="524" height="74" rx="18" fill="#f6f5f4"/>
+  <rect x="270" y="690" width="484" height="74" rx="18" fill="#deddda"/>
+  <rect x="250" y="780" width="524" height="74" rx="18" fill="#f6f5f4"/>
+  <rect x="300" y="618" width="220" height="14" rx="7" fill="#9a9996"/>
+  <rect x="320" y="798" width="300" height="14" rx="7" fill="#9a9996"/>
+  <!-- gnome face + beard -->
+  <ellipse cx="512" cy="512" rx="150" ry="110" fill="#f9dcc4"/>
+  <path d="M362 520 Q512 760 662 520 Q600 610 512 612 Q424 610 362 520Z" fill="#ffffff"/>
+  <ellipse cx="512" cy="540" rx="34" ry="28" fill="#e8a598"/>
+  <!-- hat -->
+  <path d="M512 130 L700 470 Q512 510 324 470 Z" fill="#e01b24"/>
+  <path d="M318 462 Q512 520 706 462 L712 500 Q512 560 312 500 Z" fill="#a51d2d"/>
+</svg>

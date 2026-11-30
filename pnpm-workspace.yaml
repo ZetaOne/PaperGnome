@@ -1,0 +1,3 @@
+# The repo lives on an exFAT drive, which has no symlinks: use a flat node_modules.
+nodeLinker: hoisted
+preferSymlinkedExecutables: false

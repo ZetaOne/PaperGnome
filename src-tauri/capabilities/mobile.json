@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile",
+  "description": "Phones: read PDFs the user picks (content:// URIs) so they can be imported",
+  "platforms": ["android", "iOS"],
+  "windows": ["main"],
+  "permissions": [
+    { "identifier": "fs:allow-read-file", "allow": [{ "path": "**" }] }
+  ]
+}

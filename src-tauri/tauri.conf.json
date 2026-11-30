@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PaperGnome",
+  "version": "0.1.0",
+  "identifier": "app.papergnome",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "PaperGnome",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 820,
+        "minHeight": 520
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "Education",
+    "shortDescription": "Local-first organiser for papers and books",
+    "longDescription": "PaperGnome indexes the papers and books already on your computer (PDF, EPUB, MOBI, AZW3, DjVu, FB2) without moving them, with search, ratings, reading status and themes.",
+    "copyright": "MIT License",
+    "homepage": "https://github.com/ZetaOne/PaperGnome"
+  }
+}
