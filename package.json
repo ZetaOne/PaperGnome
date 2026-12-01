@@ -1,6 +1,6 @@
 {
   "name": "papergnome",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first paper organiser and open-access downloader",
   "type": "module",
   "scripts": {
@@ -17,9 +17,11 @@
   "license": "MIT",
   "dependencies": {
     "@tauri-apps/api": "~2.12.5",
+    "@tauri-apps/plugin-deep-link": "^2.6.3",
     "@tauri-apps/plugin-dialog": "^2",
     "@tauri-apps/plugin-fs": "^2.7.1",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/plugin-opener": "^2",
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^3.0.10",

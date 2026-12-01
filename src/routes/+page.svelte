@@ -3,10 +3,15 @@
   import { open as openDialog, confirm } from "@tauri-apps/plugin-dialog";
   import { readFile } from "@tauri-apps/plugin-fs";
   import * as api from "$lib/api";
-  import type { Folder, Kind, Paper, PaperPatch, PlatformInfo, ScanStatus, Stats } from "$lib/api";
+  import type { Collection, Folder, Paper, PaperPatch, PlatformInfo, ScanStatus, Stats, View } from "$lib/api";
   import Sidebar from "$lib/components/Sidebar.svelte";
+  import HiddenList from "$lib/components/HiddenList.svelte";
   import PaperTable from "$lib/components/PaperTable.svelte";
   import DetailPane from "$lib/components/DetailPane.svelte";
+  import Reader from "$lib/components/Reader.svelte";
+  import References from "$lib/components/References.svelte";
+  import { TEXT_SIZES, theme } from "$lib/theme.svelte";
+  import { onOpenUrl, getCurrent as currentDeepLinks } from "@tauri-apps/plugin-deep-link";
 
   const PAGE = 200;
 
@@ -19,15 +24,18 @@
   let papers = $state<Paper[]>([]);
   let total = $state(0);
   let counts = $state<Stats | null>(null);
-  let kindFilter = $state<Kind | null>(null);
+  let view = $state<View>({ type: "all" });
+  let collections = $state<Collection[]>([]);
+  const labels = $derived(api.collectionLabels(collections));
   let q = $state("");
   let sort = $state("added");
-  let folderId = $state<number | null>(null);
   let selectedId = $state<number | null>(null);
   let detail = $state<Paper | null>(null);
   let scan = $state<ScanStatus | null>(null);
   let navOpen = $state(false);
   let searchEl: HTMLInputElement | undefined = $state();
+  let reading = $state<{ paper: Paper; path: string; page: number } | null>(null);
+  let refsFor = $state<Paper | null>(null);
 
   const mobile = $derived(platform?.mobile ?? false);
 
@@ -37,12 +45,19 @@
   }
 
   async function loadFolders() {
-    folders = await api.listFolders();
-    counts = await api.stats();
+    [folders, collections, counts] = await Promise.all([api.listFolders(), api.listCollections(), api.stats()]);
   }
 
   async function loadPapers(append = false) {
-    const res = await api.listPapers({ q, folder_id: folderId, kind: kindFilter, sort, limit: PAGE, offset: append ? papers.length : 0 });
+    if (view.type === "hidden") { papers = []; total = counts?.hidden ?? 0; return; }
+    const res = await api.listPapers({
+      q, sort, limit: PAGE, offset: append ? papers.length : 0,
+      kind: view.type === "kind" ? view.kind : null,
+      folder_id: view.type === "folder" ? view.id : null,
+      collection_id: view.type === "collection" ? view.id : null,
+      unfiled: view.type === "unfiled",
+      focus: view.type === "focus",
+    });
     total = res.total;
     papers = append ? [...papers, ...res.items] : res.items;
   }
@@ -54,7 +69,7 @@
   // Re-query when search, sort or folder change (search is debounced).
   let debounce: ReturnType<typeof setTimeout>;
   $effect(() => {
-    void q; void sort; void folderId; void kindFilter;
+    void q; void sort; void view;
     if (!ready) return;
     clearTimeout(debounce);
     debounce = setTimeout(() => loadPapers().catch((e) => notify(api.errMsg(e))), 180);
@@ -81,9 +96,13 @@
     (async () => {
       try {
         platform = await api.platformInfo();
+        api.setHome(platform.home);
         await Promise.all([loadFolders(), loadPapers()]);
         ready = true;
         timer = setInterval(pollScan, 1200);
+        // papergnome://open?paper=12&page=4 links (from Obsidian notes).
+        currentDeepLinks().then((u) => u && handleLinks(u)).catch(() => {});
+        onOpenUrl(handleLinks).catch(() => {});
       } catch (e) {
         fatal = api.errMsg(e);
       }
@@ -132,7 +151,7 @@
     if (!ok) return;
     try {
       await api.removeFolder(f.id);
-      if (folderId === f.id) folderId = null;
+      if (view.type === "folder" && view.id === f.id) view = { type: "all" };
       await Promise.all([loadFolders(), loadPapers()]);
     } catch (e) {
       notify(api.errMsg(e));
@@ -155,12 +174,70 @@
     }
   }
 
-  function openPaper(p: Paper) {
-    if (p.file_path && !p.missing) api.openPath(p.file_path).catch((e) => notify(api.errMsg(e)));
-    else notify("This item's file is missing.");
+  async function setCollection(collectionId: number, add: boolean) {
+    if (detail == null) return;
+    try {
+      if (add) await api.addToCollection(collectionId, [detail.id]);
+      else await api.removeFromCollection(collectionId, detail.id);
+      await Promise.all([loadDetail(detail.id), loadFolders()]);
+      if (!add && view.type === "collection") await loadPapers();
+    } catch (e) {
+      notify(api.errMsg(e));
+    }
+  }
+
+  async function fileItems(collectionId: number, ids: number[]) {
+    const n = await api.addToCollection(collectionId, ids).catch((e) => (notify(api.errMsg(e)), 0));
+    notify(n ? `Added to ${labels.get(collectionId)}` : `Already in ${labels.get(collectionId)}`);
+    await loadFolders();
+    if (detail && ids.includes(detail.id)) loadDetail(detail.id);
+  }
+
+  async function hideCurrent() {
+    if (detail == null) return;
+    const ok = await confirm(
+      `Hide “${detail.title}” from the library?\n\nThe file is not deleted. It stays hidden even if renamed; restore it from “Hidden files” in the sidebar.`,
+      { title: "Hide from library", kind: "warning", okLabel: "Hide" });
+    if (!ok) return;
+    await api.hidePaper(detail.id).catch((e) => notify(api.errMsg(e)));
+    selectedId = null;
+    await Promise.all([loadFolders(), loadPapers()]);
+  }
+
+  async function refreshAll() {
+    await loadFolders();
+    await loadPapers();
+  }
+
+  function openPaper(p: Paper, page = 1) {
+    if (!p.file_path || p.missing) { notify("This item's file is missing."); return; }
+    if (p.format === "pdf") reading = { paper: p, path: p.file_path, page };
+    else api.openPath(p.file_path).catch((e) => notify(api.errMsg(e)));
+  }
+
+  async function handleLinks(urls: string[]) {
+    for (const raw of urls) {
+      try {
+        const u = new URL(raw);
+        const id = Number(u.searchParams.get("paper"));
+        if (u.protocol !== "papergnome:" || !id) continue;
+        const p = await api.getPaper(id);
+        selectedId = id;
+        openPaper(p, Number(u.searchParams.get("page")) || 1);
+      } catch (e) {
+        notify(`Couldn't open link: ${api.errMsg(e)}`);
+      }
+    }
   }
 
   function onKey(e: KeyboardEvent) {
+    if (reading || refsFor) return;
+    if (e.ctrlKey || e.metaKey) {
+      const i = TEXT_SIZES.indexOf(theme.size);
+      if (e.key === "=" || e.key === "+") { e.preventDefault(); theme.setSize(TEXT_SIZES[Math.min(TEXT_SIZES.length - 1, i + 1)]); return; }
+      if (e.key === "-") { e.preventDefault(); theme.setSize(TEXT_SIZES[Math.max(0, i - 1)]); return; }
+      if (e.key === "0") { e.preventDefault(); theme.setSize(1); return; }
+    }
     const typing = (e.target as HTMLElement)?.matches?.("input, textarea");
     if ((e.key === "/" && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f")) {
       e.preventDefault();
@@ -184,6 +261,15 @@
 
   const scanning = $derived(!!scan && (scan.running || scan.queued > 0));
   const linkedFolders = $derived(folders.filter((f) => !f.managed));
+  const viewTitle = $derived(
+    view.type === "all" ? "Everything"
+    : view.type === "kind" ? (view.kind === "book" ? "Books" : "Papers")
+    : view.type === "unfiled" ? "Unfiled"
+    : view.type === "hidden" ? "Hidden"
+    : view.type === "focus" ? "Focus"
+    : view.type === "collection" ? (labels.get(view.id) ?? "Collection")
+    : (folders.find((f) => f.id === (view as { id: number }).id)?.path.split(/[\\/]/).pop() ?? "Folder"),
+  );
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -198,10 +284,10 @@
 {:else}
   <div class="app" class:has-detail={detail != null}>
     <div class="nav" class:open={navOpen}>
-      <Sidebar {folders} {mobile} {counts} selected={folderId} kind={kindFilter}
-               onselect={(id) => { folderId = id; kindFilter = null; selectedId = null; navOpen = false; }}
-               onkind={(k) => { kindFilter = k; folderId = null; selectedId = null; navOpen = false; }}
-               onadd={addFolder} onrescan={rescan} onremove={removeFolder} />
+      <Sidebar {folders} {collections} {mobile} {counts} {view}
+               onview={(v) => { view = v; selectedId = null; navOpen = false; }}
+               onadd={addFolder} onrescan={rescan} onremove={removeFolder}
+               onchange={refreshAll} ondropitems={fileItems} />
     </div>
     {#if navOpen}<button class="scrim" aria-label="Close menu" onclick={() => (navOpen = false)}></button>{/if}
 
@@ -221,7 +307,9 @@
       </header>
 
       <div class="list">
-        {#if papers.length}
+        {#if view.type === "hidden"}
+          <HiddenList onchange={refreshAll} />
+        {:else if papers.length}
           <PaperTable {papers} {selectedId} compact={mobile} onselect={(id) => (selectedId = id)} onopen={openPaper} />
           {#if papers.length < total}
             <div class="more"><button onclick={() => loadPapers(true)}>Load more ({total - papers.length} left)</button></div>
@@ -240,16 +328,16 @@
                 <button class="primary" onclick={addFolder}>Add a folder</button>
                 <button onclick={importPdfs}>Import files</button>
               </div>
-              {#if linkedFolders.length === 0}<p class="muted small">Imported files are copied to {platform?.library_dir}</p>{/if}
+              {#if linkedFolders.length === 0}<p class="muted small">Imported files are copied to {api.tildify(platform?.library_dir ?? "")}</p>{/if}
             {/if}
           </div>
         {:else}
-          <div class="empty muted">{scanning ? "Indexing…" : kindFilter === "book" ? "No books here yet." : kindFilter === "paper" ? "No papers here yet." : "Nothing here yet."}</div>
+          <div class="empty muted">{scanning ? "Indexing…" : view.type === "collection" ? "This collection is empty. Drag items onto it in the sidebar." : view.type === "unfiled" ? "Everything is filed into a collection." : view.type === "focus" ? "No Focus papers yet. Open a PDF, highlight it, and press “Focus this paper”." : "Nothing here yet."}</div>
         {/if}
       </div>
 
       <footer class="status">
-        <span>{total} {kindFilter === "book" ? (total === 1 ? "book" : "books") : kindFilter === "paper" ? (total === 1 ? "paper" : "papers") : (total === 1 ? "item" : "items")}{q ? " matching" : ""}</span>
+        <span>{viewTitle} · {total} {view.type === "kind" && view.kind === "book" ? (total === 1 ? "book" : "books") : view.type === "kind" ? (total === 1 ? "paper" : "papers") : view.type === "hidden" ? "hidden files" : (total === 1 ? "item" : "items")}{q ? " matching" : ""}</span>
         {#if scanning && scan}
           <span class="scan"><span class="spinner"></span>Indexing · {scan.seen} files · {scan.added} new{scan.queued ? ` · ${scan.queued} queued` : ""}</span>
         {:else if scan?.errors?.length}
@@ -262,7 +350,10 @@
     <aside class="detail">
       {#if detail}
         <button class="ghost back" onclick={() => (selectedId = null)}>‹ Back</button>
-        <DetailPane paper={detail} {mobile} onpatch={patch} />
+        <DetailPane paper={detail} {mobile} {collections} {labels} onpatch={patch}
+                    oncollection={setCollection} onhide={hideCurrent}
+                    onread={(path) => detail && (reading = { paper: detail, path, page: 1 })}
+                    onrefs={() => (refsFor = detail)} />
       {:else}
         <div class="center muted">Select a paper or book</div>
       {/if}
@@ -270,11 +361,25 @@
   </div>
 {/if}
 
+{#if reading}
+  {#key reading.path + reading.page}
+    <Reader paper={reading.paper} path={reading.path} startPage={reading.page} {mobile}
+            onclose={() => (reading = null)} onnotify={notify}
+            onfocuschange={() => { loadFolders(); if (view.type === "focus") loadPapers(); }}
+            onrefs={() => reading && (refsFor = reading.paper)} />
+  {/key}
+{/if}
+
+{#if refsFor}
+  <References paper={refsFor} onclose={() => (refsFor = null)} onnotify={notify} onlibrarychange={refreshAll}
+              onopenpaper={async (id) => { refsFor = null; selectedId = id; const p = await api.getPaper(id).catch(() => null); if (p) openPaper(p); }} />
+{/if}
+
 {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 
 <style>
   .app { display: grid; grid-template-columns: 240px minmax(0, 1fr) 340px; height: 100vh; height: 100dvh; }
-  .nav { display: flex; min-height: 0; }
+  .nav { display: flex; min-height: 0; min-width: 0; }
   .nav > :global(aside) { flex: 1; }
   main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   header { display: flex; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); padding-top: max(10px, env(safe-area-inset-top)); }

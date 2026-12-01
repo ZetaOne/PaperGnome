@@ -108,7 +108,7 @@ html, body { margin: 0; height: 100%; }
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: "Cantarell", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-ui, "Cantarell", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif);
   font-size: 14px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;

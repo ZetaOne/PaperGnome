@@ -1,10 +1,16 @@
 //! PaperGnome: a local-first paper organiser. The whole core runs in Rust so the
 //! same code works on desktop and on phones.
 
+pub mod cli;
+mod annotations;
 mod db;
 mod extract;
+mod focus;
 mod indexer;
+mod ink;
 mod library;
+mod plan;
+mod refs;
 mod watcher;
 
 use std::path::PathBuf;
@@ -16,11 +22,15 @@ use tauri_plugin_opener::OpenerExt;
 
 use db::Db;
 use indexer::{Indexer, ScanStatus};
-use library::{Folder, Paper, PaperPage, PaperPatch, PaperQuery, Res, Stats};
+use annotations::{Annotation, AnnotationPatch, NewAnnotation};
+use focus::FocusInfo;
+use library::{Collection, Folder, HiddenFile, Paper, PaperPage, PaperPatch, PaperQuery, Res, Stats};
 use watcher::Watchers;
 
 struct AppState {
     db: Db,
+    /// Default Focus root when the user has not chosen one.
+    focus_default: PathBuf,
     indexer: Arc<Indexer>,
     watchers: Mutex<Watchers>,
 }
@@ -39,6 +49,8 @@ struct PlatformInfo {
     mobile: bool,
     os: &'static str,
     library_dir: String,
+    /// Shown as "~" in paths.
+    home: Option<String>,
 }
 
 // ---- commands --------------------------------------------------------------
@@ -49,6 +61,7 @@ fn platform_info(state: State<'_, AppState>) -> Res<PlatformInfo> {
         mobile: cfg!(mobile),
         os: std::env::consts::OS,
         library_dir: state.managed_dir()?.1.to_string_lossy().to_string(),
+        home: std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok(),
     })
 }
 
@@ -161,6 +174,233 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+// ---- collections ---------------------------------------------------------------
+
+#[tauri::command]
+fn list_collections(state: State<'_, AppState>) -> Res<Vec<Collection>> {
+    library::list_collections(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+fn create_collection(state: State<'_, AppState>, name: String, parent_id: Option<i64>) -> Res<i64> {
+    library::create_collection(&state.db.lock().unwrap(), &name, parent_id)
+}
+
+#[tauri::command]
+fn rename_collection(state: State<'_, AppState>, id: i64, name: String) -> Res<()> {
+    library::rename_collection(&state.db.lock().unwrap(), id, &name)
+}
+
+#[tauri::command]
+fn delete_collection(state: State<'_, AppState>, id: i64) -> Res<()> {
+    library::delete_collection(&state.db.lock().unwrap(), id)
+}
+
+#[tauri::command]
+fn add_to_collection(state: State<'_, AppState>, collection_id: i64, paper_ids: Vec<i64>) -> Res<usize> {
+    library::add_to_collection(&state.db.lock().unwrap(), collection_id, &paper_ids)
+}
+
+#[tauri::command]
+fn remove_from_collection(state: State<'_, AppState>, collection_id: i64, paper_id: i64) -> Res<()> {
+    library::remove_from_collection(&state.db.lock().unwrap(), collection_id, paper_id)
+}
+
+// ---- hidden (personal) files ------------------------------------------------------
+
+#[tauri::command]
+fn hide_paper(state: State<'_, AppState>, id: i64) -> Res<usize> {
+    library::hide_paper(&state.db.lock().unwrap(), id)
+}
+
+#[tauri::command]
+fn list_hidden(state: State<'_, AppState>) -> Res<Vec<HiddenFile>> {
+    library::list_hidden(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+fn unhide(state: State<'_, AppState>, sha256: String) -> Res<()> {
+    let folders = library::unhide_hash(&state.db.lock().unwrap(), &sha256)?;
+    for f in folders {
+        state.indexer.request_scan(f);
+    }
+    Ok(())
+}
+
+// ---- reader: files, annotations, Focus -------------------------------------------------
+
+/// Raw bytes of a library file for the built-in reader. Only files PaperGnome indexed (or a
+/// Focus copy) can be read this way.
+#[tauri::command]
+fn read_paper_file(state: State<'_, AppState>, path: String) -> Res<tauri::ipc::Response> {
+    {
+        let c = state.db.lock().unwrap();
+        let known = library::paper_for_path(&c, &path)?.is_some();
+        let root = focus::root(&c, &state.focus_default)?;
+        if !known && !std::path::Path::new(&path).starts_with(&root) {
+            return Err("That file is not in the library".into());
+        }
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn list_annotations(state: State<'_, AppState>, paper_id: i64) -> Res<Vec<Annotation>> {
+    annotations::list(&state.db.lock().unwrap(), paper_id)
+}
+
+#[tauri::command]
+fn add_annotation(state: State<'_, AppState>, annotation: NewAnnotation) -> Res<Annotation> {
+    let c = state.db.lock().unwrap();
+    let a = annotations::add(&c, &annotation)?;
+    focus::sync(&c, a.paper_id, false)?;
+    Ok(a)
+}
+
+#[tauri::command]
+fn update_annotation(state: State<'_, AppState>, id: i64, patch: AnnotationPatch) -> Res<Annotation> {
+    let c = state.db.lock().unwrap();
+    let a = annotations::update(&c, id, &patch)?;
+    focus::sync(&c, a.paper_id, false)?;
+    Ok(a)
+}
+
+#[tauri::command]
+fn delete_annotation(state: State<'_, AppState>, id: i64) -> Res<()> {
+    let c = state.db.lock().unwrap();
+    let paper_id = annotations::delete(&c, id)?;
+    focus::sync(&c, paper_id, false)
+}
+
+#[tauri::command]
+fn focus_info(state: State<'_, AppState>, paper_id: i64) -> Res<FocusInfo> {
+    focus::info(&state.db.lock().unwrap(), paper_id)
+}
+
+/// Create or refresh the Focus folder; returns its info.
+#[tauri::command]
+fn make_focus(state: State<'_, AppState>, paper_id: i64) -> Res<FocusInfo> {
+    let c = state.db.lock().unwrap();
+    let root = focus::root(&c, &state.focus_default)?;
+    focus::create(&c, paper_id, &root)?;
+    focus::info(&c, paper_id)
+}
+
+/// "archived" | "dismissed" | "active"
+#[tauri::command]
+fn set_focus_state(state: State<'_, AppState>, paper_id: i64, value: String) -> Res<FocusInfo> {
+    let c = state.db.lock().unwrap();
+    focus::set_state(&c, paper_id, &value)?;
+    focus::info(&c, paper_id)
+}
+
+/// Write highlights into the Focus copy of the PDF (called when the reader closes).
+#[tauri::command]
+fn sync_focus(state: State<'_, AppState>, paper_id: i64) -> Res<()> {
+    focus::sync(&state.db.lock().unwrap(), paper_id, true)
+}
+
+#[tauri::command]
+fn get_focus_root(state: State<'_, AppState>) -> Res<String> {
+    Ok(focus::root(&state.db.lock().unwrap(), &state.focus_default)?.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn set_focus_root(state: State<'_, AppState>, path: String) -> Res<()> {
+    focus::set_setting(&state.db.lock().unwrap(), "focus_root", &path)
+}
+
+// ---- handwriting & figures ------------------------------------------------------------------
+
+#[tauri::command]
+fn get_ink(state: State<'_, AppState>, paper_id: i64, surface: String) -> Res<Vec<ink::InkPage>> {
+    ink::load(&state.db.lock().unwrap(), paper_id, &surface)
+}
+
+#[tauri::command]
+fn save_ink(state: State<'_, AppState>, paper_id: i64, surface: String, page: i64, strokes: serde_json::Value) -> Res<()> {
+    ink::save(&state.db.lock().unwrap(), paper_id, &surface, page, &strokes)
+}
+
+#[tauri::command]
+fn delete_notebook_page(state: State<'_, AppState>, paper_id: i64, page: i64) -> Res<()> {
+    ink::delete_notebook_page(&state.db.lock().unwrap(), paper_id, page)
+}
+
+/// Save a clipped figure (PNG bytes) into the paper's Focus folder, creating the folder if needed.
+/// Headers: x-paper-id, x-page.
+#[tauri::command]
+fn save_figure(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Res<String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("expected PNG bytes".into());
+    };
+    if !data.starts_with(b"\x89PNG") {
+        return Err("expected a PNG image".into());
+    }
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
+    let paper_id = header("x-paper-id").ok_or("missing paper id")?;
+    let page = header("x-page").unwrap_or(0);
+    let c = state.db.lock().unwrap();
+    let info = focus::info(&c, paper_id)?;
+    let dir = match (info.state.as_str(), info.dir) {
+        ("active", Some(d)) if std::path::Path::new(&d).exists() => PathBuf::from(d),
+        _ => focus::create(&c, paper_id, &focus::root(&c, &state.focus_default)?)?,
+    };
+    let figs = dir.join("figures");
+    std::fs::create_dir_all(&figs).map_err(|e| e.to_string())?;
+    let mut n = 1;
+    let path = loop {
+        let p = figs.join(format!("p{page}-fig{n}.png"));
+        if !p.exists() {
+            break p;
+        }
+        n += 1;
+    };
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    focus::sync(&c, paper_id, false)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+// ---- reference tree ------------------------------------------------------------------------
+
+#[tauri::command]
+fn list_references(state: State<'_, AppState>, paper_id: i64) -> Res<refs::RefTree> {
+    refs::list(&state.db.lock().unwrap(), paper_id)
+}
+
+/// Network: look the paper up in OpenAlex and store its references and citing papers.
+#[tauri::command]
+async fn fetch_references(state: State<'_, AppState>, paper_id: i64) -> Res<refs::RefTree> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || refs::fetch(&db, paper_id)).await.map_err(|e| e.to_string())?
+}
+
+/// Start downloading these open-access references in the background; poll `references_job`.
+#[tauri::command]
+fn download_references(state: State<'_, AppState>, paper_id: i64, ids: Vec<i64>) -> Res<()> {
+    if refs::job_status().running {
+        return Err("A download is already running".into());
+    }
+    let db = state.db.clone();
+    let indexer = state.indexer.clone();
+    *refs::JOB.lock().unwrap() = Some(refs::JobStatus { running: true, paper_id: Some(paper_id), total: ids.len(), ..Default::default() });
+    std::thread::spawn(move || {
+        if let Err(e) = refs::download(&db, &indexer, paper_id, &ids) {
+            eprintln!("[refs] download: {e}");
+            if let Some(j) = refs::JOB.lock().unwrap().as_mut() {
+                j.running = false;
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn references_job() -> refs::JobStatus {
+    refs::job_status()
+}
+
 #[tauri::command]
 fn open_path(app: tauri::AppHandle, path: String) -> Res<()> {
     app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
@@ -173,7 +413,7 @@ fn reveal_path(app: tauri::AppHandle, path: String) -> Res<()> {
 
 // ---- startup ---------------------------------------------------------------
 
-fn init_state(data_dir: PathBuf) -> Result<AppState, Box<dyn std::error::Error>> {
+fn init_state(data_dir: PathBuf, focus_default: PathBuf) -> Result<AppState, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&data_dir)?;
     let library_dir = data_dir.join("Library");
     std::fs::create_dir_all(&library_dir)?;
@@ -195,17 +435,49 @@ fn init_state(data_dir: PathBuf) -> Result<AppState, Box<dyn std::error::Error>>
         }
         indexer.request_scan(f.id); // catch up on changes made while closed
     }
-    Ok(AppState { db, indexer, watchers: Mutex::new(watchers) })
+    Ok(AppState { db, focus_default, indexer, watchers: Mutex::new(watchers) })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Desktop: a second launch (e.g. clicking a papergnome:// link) hands its URL to the running app.
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }));
+    }
+    builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
-            let state = init_state(app.path().app_data_dir()?)?;
+            let data_dir = app.path().app_data_dir()?;
+            // Desktop: ~/Documents/PaperGnome/Focus, easy to open as an Obsidian vault. Phones: app storage.
+            let focus_default = if cfg!(mobile) {
+                data_dir.join("Focus")
+            } else {
+                app.path()
+                    .document_dir()
+                    .or_else(|_| app.path().home_dir().map(|h| h.join("Documents")))
+                    .unwrap_or_else(|_| data_dir.clone())
+                    .join("PaperGnome")
+                    .join("Focus")
+            };
+            let state = init_state(data_dir, focus_default)?;
+            // Installed builds register papergnome:// via their .desktop file; this covers dev and portable runs.
+            #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                if let Err(e) = app.deep_link().register_all() {
+                    eprintln!("[deep-link] {e}");
+                }
+            }
             app.manage(state);
             Ok(())
         })
@@ -222,6 +494,34 @@ pub fn run() {
             patch_paper,
             import_files,
             import_bytes,
+            list_collections,
+            create_collection,
+            rename_collection,
+            delete_collection,
+            add_to_collection,
+            remove_from_collection,
+            hide_paper,
+            list_hidden,
+            unhide,
+            read_paper_file,
+            list_annotations,
+            add_annotation,
+            update_annotation,
+            delete_annotation,
+            focus_info,
+            make_focus,
+            set_focus_state,
+            sync_focus,
+            get_focus_root,
+            set_focus_root,
+            get_ink,
+            save_ink,
+            delete_notebook_page,
+            save_figure,
+            list_references,
+            fetch_references,
+            download_references,
+            references_job,
             open_path,
             reveal_path,
         ])

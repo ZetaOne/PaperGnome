@@ -8,9 +8,12 @@ It indexes the files already on your computer, where they are, and keeps track o
 <p align="center">
   <a href="https://github.com/ZetaOne/PaperGnome/releases/latest"><b>Download</b></a> ·
   <a href="#features">Features</a> ·
+  <a href="#organise-everything-with-claude">Organise with Claude</a> ·
   <a href="#build-from-source">Build</a> ·
   <a href="#roadmap">Roadmap</a>
 </p>
+
+<p align="center"><img src="docs/organize-demo.gif" width="860" alt="Claude Code surveys a computer's papers and books, separates published works from personal files, proposes collections and applies them; PaperGnome then shows the organised library"></p>
 
 ## Features
 
@@ -22,10 +25,43 @@ It indexes the files already on your computer, where they are, and keeps track o
   - marks a folder "offline" when its drive is unplugged.
 - **Metadata without going online:** DOI, arXiv ID and checksum-verified ISBN; title, authors, publisher and year from PDF, EPUB, MOBI and FB2 metadata.
 - **Fast search** across titles, authors, DOIs, ISBNs and publishers, with partial words allowed (`graph prot`).
+- **Collections:** nested collections (`Neuroscience › Olfaction › Receptors`). File items by dragging them onto the sidebar or from the detail pane. An **Unfiled** view shows what still needs a home.
+- **Hidden files:** keep personal documents in a linked folder (bills, forms, drafts) out of the library. They're recognised by content, so they stay hidden after a rename, and **Hidden files** in the sidebar restores any of them.
+- **Built-in PDF reader with highlights:** select text and pick a colour with a meaning (yellow = key finding, blue = method, red = question, green = cite). Add comments and sticky notes, and see every highlight in a side panel. Your original PDF is never modified.
+- **Handwriting, like Xournal:** pen with pressure, marker, line, arrow, rectangle and ellipse tools, plus an eraser, lasso (move or delete) and undo. You can write on the PDF pages or in a ruled notebook beside the paper. With a stylus, your palm and fingers scroll instead of drawing, and the pen's eraser button erases.
+- **Focus folders** for papers you study closely. Each gets a folder named `Author Year – Title` containing:
+  - an Obsidian-ready note, which PaperGnome writes once and then leaves to you;
+  - a highlights note grouped by meaning, where each highlight links back to its page through `papergnome://`;
+  - a copy of the PDF with your highlights and handwriting built in, readable in any PDF reader;
+  - the notebook as a PDF;
+  - clipped figures (✂ tool);
+  - one note per reference.
+  PaperGnome suggests Focus once a paper has 15 highlights or 3 comments.
+- **Reference tree:** see what a paper cites and the most-cited papers that cite it (from OpenAlex, free, no account), with how many are open access and how many you already have.
+  - **Download open-access:** fetches all the free ones into the library at once, under `References › <paper>`.
+  - **Everything else:** opens through its DOI in your browser, with a one-click **Copy** if the browser can't open.
+- **Text size and fonts:** 85–150% text, plus a choice of fonts installed on your computer (system, extra readable, serif, dyslexia-friendly, monospace, or any other).
 - **Organising:** star ratings, unread/reading/read status, sorting, and filters for Everything / Papers / Books / each folder.
+- **Command line for scripts and AI assistants:** `papergnome export` dumps the library as JSON, and `papergnome organize plan.json` applies a plan (link folders, hide files, create collections, fix metadata).
 - **Themes:** follow system, Gnome Light/Dark, Catppuccin Latte/Mocha, Solarized and Nord.
 - **Keyboard:** `/` to search, `↑↓` or `j/k` to move, `Enter` to open.
 - **Phones:** the same app runs on Android. Phones can't link folders, so you import files into PaperGnome's own library instead.
+
+## Organise everything with Claude
+
+Years of downloads leave thousands of PDFs mixed with bills, forms and drafts. With
+[Claude Code](https://claude.com/claude-code), open this repository and ask:
+
+> Organise all the papers and books on this computer into PaperGnome.
+
+The bundled skill (`.claude/skills/organize-library`) has Claude:
+1. Survey your drives, read-only.
+2. Separate published works from personal documents.
+3. Propose collections for your field, and let you adjust them.
+4. Apply the plan.
+
+Nothing is moved, copied or deleted. See [docs/organize-with-claude.md](docs/organize-with-claude.md)
+for the details, the privacy note and the plan format.
 
 ## Install
 
@@ -76,11 +112,12 @@ Your library database lives in the app data folder: `~/.local/share/app.papergno
 
 1. ✅ Linked folders, papers and books, many formats, search, ratings, themes, Android
 2. Online metadata (Crossref, OpenAlex, arXiv, Open Library)
-3. Open-access downloader (Unpaywall → OpenAlex → arXiv/PMC/bioRxiv → CORE/Zenodo)
-4. Collections and AI grouping (Claude / OpenAI suggestions you accept or reject)
-5. Built-in reader, Ctrl+K command palette, BibTeX/RIS export
-6. MCP server so Claude can search your library
-7. Signed builds and iOS
+3. Open-access downloader for any DOI or arXiv link (reference-tree downloads already use OpenAlex/Unpaywall)
+4. ✅ Collections, hidden files, plans and the Claude Code skill. Next: one-click AI grouping inside the app
+5. ✅ References tree, built-in reader with highlights, handwriting and notebook, Focus folders with Obsidian notes, figure clipping
+6. Ask Claude about a paper, related papers from your library, Ctrl+K command palette, BibTeX/RIS export
+7. MCP server so Claude can search your library
+8. Signed builds and iOS
 
 ## License
 

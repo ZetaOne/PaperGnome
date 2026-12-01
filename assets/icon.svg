@@ -1,21 +1,64 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3584e4"/><stop offset="1" stop-color="#1c5fb8"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="#4c9cf0"/><stop offset="1" stop-color="#1b4c9c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.38" r="0.55">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hat" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0434b"/><stop offset="1" stop-color="#c01c28"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ebe9e6"/>
+    </linearGradient>
+    <linearGradient id="coat" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#33a35a"/><stop offset="1" stop-color="#1f7a40"/>
     </linearGradient>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
-  <!-- book/paper stack -->
-  <rect x="250" y="600" width="524" height="74" rx="18" fill="#f6f5f4"/>
-  <rect x="270" y="690" width="484" height="74" rx="18" fill="#deddda"/>
-  <rect x="250" y="780" width="524" height="74" rx="18" fill="#f6f5f4"/>
-  <rect x="300" y="618" width="220" height="14" rx="7" fill="#9a9996"/>
-  <rect x="320" y="798" width="300" height="14" rx="7" fill="#9a9996"/>
-  <!-- gnome face + beard -->
-  <ellipse cx="512" cy="512" rx="150" ry="110" fill="#f9dcc4"/>
-  <path d="M362 520 Q512 760 662 520 Q600 610 512 612 Q424 610 362 520Z" fill="#ffffff"/>
-  <ellipse cx="512" cy="540" rx="34" ry="28" fill="#e8a598"/>
+
+  <!-- tile -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bg)"/>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#glow)"/>
+
+
+  <!-- beard -->
+  <path d="M368 520 Q350 640 420 720 Q470 780 512 790 Q554 780 604 720 Q674 640 656 520 Z" fill="#ffffff"/>
+  <path d="M420 720 Q470 780 512 790 Q554 780 604 720 Q560 750 512 752 Q464 750 420 720 Z" fill="#e6e3df"/>
+
+  <!-- face -->
+  <ellipse cx="512" cy="500" rx="138" ry="104" fill="#f9d7bd"/>
+  <ellipse cx="438" cy="530" rx="30" ry="18" fill="#f3a99a" opacity="0.7"/>
+  <ellipse cx="586" cy="530" rx="30" ry="18" fill="#f3a99a" opacity="0.7"/>
+  <!-- eyes (smiling) -->
+  <path d="M444 486 Q464 466 484 486" stroke="#3d2a22" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <path d="M540 486 Q560 466 580 486" stroke="#3d2a22" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <!-- moustache + nose -->
+  <path d="M512 552 Q470 528 420 560 Q440 590 512 572 Q584 590 604 560 Q554 528 512 552 Z" fill="#f4f2ef"/>
+  <ellipse cx="512" cy="530" rx="40" ry="34" fill="#ee9c86"/>
+  <ellipse cx="500" cy="518" rx="12" ry="9" fill="#ffffff" opacity="0.45"/>
+
   <!-- hat -->
-  <path d="M512 130 L700 470 Q512 510 324 470 Z" fill="#e01b24"/>
-  <path d="M318 462 Q512 520 706 462 L712 500 Q512 560 312 500 Z" fill="#a51d2d"/>
+  <g transform="translate(0 -34)">
+  <path d="M352 432 Q400 300 470 200 Q520 130 610 128 Q660 130 690 160 Q630 156 600 200 Q640 320 672 432 Q512 470 352 432 Z" fill="url(#hat)"/>
+  <circle cx="694" cy="170" r="30" fill="#ffffff"/>
+  <path d="M336 420 Q512 478 688 420 Q700 448 692 474 Q512 528 332 474 Q324 448 336 420 Z" fill="#a51d2d"/>
+  </g>
+
+  <!-- open book -->
+  <path d="M512 700 Q420 664 244 690 L236 874 Q412 852 512 890 Q612 852 788 874 L780 690 Q604 664 512 700 Z" fill="#7a3518"/>
+  <path d="M512 694 Q420 650 262 672 L256 846 Q412 826 512 868 Z" fill="url(#page)"/>
+  <path d="M512 694 Q604 650 762 672 L768 846 Q612 826 512 868 Z" fill="url(#page)"/>
+  <path d="M512 694 L512 868" stroke="#c9c6c2" stroke-width="6"/>
+  <g stroke="#a7a4a0" stroke-width="12" stroke-linecap="round" fill="none">
+    <path d="M300 720 Q390 706 470 728"/>
+    <path d="M300 760 Q390 746 470 768"/>
+    <path d="M300 800 Q370 788 430 804"/>
+    <path d="M554 728 Q634 706 724 720"/>
+    <path d="M554 768 Q634 746 724 760"/>
+    <path d="M554 808 Q614 790 690 800"/>
+  </g>
+  <!-- hands -->
+  <circle cx="262" cy="760" r="38" fill="#f9d7bd"/>
+  <circle cx="762" cy="760" r="38" fill="#f9d7bd"/>
 </svg>

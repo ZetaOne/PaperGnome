@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "PaperGnome",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "app.papergnome",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -38,5 +38,14 @@
     "longDescription": "PaperGnome indexes the papers and books already on your computer (PDF, EPUB, MOBI, AZW3, DjVu, FB2) without moving them, with search, ratings, reading status and themes.",
     "copyright": "MIT License",
     "homepage": "https://github.com/ZetaOne/PaperGnome"
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "papergnome"
+        ]
+      }
+    }
   }
 }

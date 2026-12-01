@@ -58,6 +58,18 @@ pub struct Paper {
     pub missing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<FileRec>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collections: Option<Vec<i64>>,
+}
+
+/// An empty paper record (for building names and notes from partial data).
+pub fn blank_paper() -> Paper {
+    Paper {
+        id: 0, kind: "paper".into(), title: None, authors: vec![], year: None, doi: None, arxiv_id: None,
+        venue: None, abstract_: None, isbn: None, publisher: None, pages: None, rating: 0,
+        read_status: "unread".into(), added_at: String::new(), file_count: 0, file_path: None,
+        format: None, missing: false, files: None, collections: None,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -68,6 +80,9 @@ pub struct PaperPage {
 
 #[derive(Debug, Serialize)]
 pub struct Stats {
+    pub focus: i64,
+    pub hidden: i64,
+    pub unfiled: i64,
     pub papers: i64,
     pub books: i64,
     pub items: i64,
@@ -76,9 +91,11 @@ pub struct Stats {
     pub folders: i64,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Clone)]
 pub struct PaperPatch {
     pub kind: Option<String>,
+    pub authors: Option<Vec<String>>,
+    pub year: Option<i64>,
     pub title: Option<String>,
     pub rating: Option<i64>,
     pub read_status: Option<String>,
@@ -90,6 +107,14 @@ pub struct PaperQuery {
     pub q: String,
     pub folder_id: Option<i64>,
     pub kind: Option<String>,
+    /// Papers in this collection or any of its sub-collections.
+    pub collection_id: Option<i64>,
+    /// Papers in no collection.
+    #[serde(default)]
+    pub unfiled: bool,
+    /// Papers in Focus (active).
+    #[serde(default)]
+    pub focus: bool,
     #[serde(default)]
     pub sort: String,
     pub limit: Option<i64>,
@@ -103,7 +128,7 @@ pub fn list_folders(c: &Connection) -> Res<Vec<Folder>> {
         .prepare(
             "SELECT f.id, f.path, f.watch, f.managed, f.last_scan,
                     count(fi.id), coalesce(sum(fi.missing), 0)
-             FROM folders f LEFT JOIN files fi ON fi.folder_id = f.id
+             FROM folders f LEFT JOIN files fi ON fi.folder_id = f.id AND fi.ignored = 0
              GROUP BY f.id ORDER BY f.managed DESC, f.path",
         )
         .map_err(e)?;
@@ -185,11 +210,7 @@ pub fn remove_folder(c: &Connection, id: i64) -> Res<usize> {
         _ => {}
     }
     c.execute("DELETE FROM folders WHERE id = ?", [id]).map_err(e)?;
-    c.execute(
-        "DELETE FROM papers WHERE id NOT IN (SELECT paper_id FROM files WHERE paper_id IS NOT NULL)",
-        [],
-    )
-    .map_err(e)
+    remove_orphans(c)
 }
 
 // ---- papers --------------------------------------------------------------
@@ -230,6 +251,7 @@ fn paper_from_row(r: &Row) -> rusqlite::Result<Paper> {
         pages: r.get(17)?,
         format: r.get(18)?,
         files: None,
+        collections: None,
     })
 }
 
@@ -244,6 +266,20 @@ pub fn list_papers(c: &Connection, q: &PaperQuery) -> Res<PaperPage> {
     if let Some(kind) = q.kind.as_deref().filter(|k| !k.is_empty()) {
         wh.push("p.kind = ?");
         args.push(kind.to_string().into());
+    }
+    if let Some(cid) = q.collection_id {
+        wh.push(
+            "p.id IN (SELECT paper_id FROM paper_collections WHERE collection_id IN (
+                WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT c.id FROM collections c JOIN sub ON c.parent_id = sub.id)
+                SELECT id FROM sub))",
+        );
+        args.push(cid.into());
+    }
+    if q.unfiled {
+        wh.push("p.id NOT IN (SELECT paper_id FROM paper_collections)");
+    }
+    if q.focus {
+        wh.push("p.id IN (SELECT paper_id FROM focus WHERE state = 'active')");
     }
     if let Some(fid) = q.folder_id {
         wh.push("p.id IN (SELECT paper_id FROM files WHERE folder_id = ?)");
@@ -295,6 +331,8 @@ pub fn get_paper(c: &Connection, id: i64) -> Res<Paper> {
         .collect::<Result<_, _>>()
         .map_err(e)?;
     p.files = Some(files);
+    let mut st = c.prepare("SELECT collection_id FROM paper_collections WHERE paper_id = ?").map_err(e)?;
+    p.collections = Some(st.query_map([id], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?);
     Ok(p)
 }
 
@@ -320,6 +358,14 @@ pub fn patch_paper(c: &Connection, id: i64, patch: &PaperPatch) -> Res<Paper> {
         c.execute("UPDATE papers SET kind = ?, updated_at = datetime('now') WHERE id = ?", params![k, id])
             .map_err(e)?;
     }
+    if let Some(a) = &patch.authors {
+        let json = serde_json::to_string(a).map_err(|x| x.to_string())?;
+        c.execute("UPDATE papers SET authors = ?, updated_at = datetime('now') WHERE id = ?", params![json, id])
+            .map_err(e)?;
+    }
+    if let Some(y) = patch.year {
+        c.execute("UPDATE papers SET year = ?, updated_at = datetime('now') WHERE id = ?", params![y, id]).map_err(e)?;
+    }
     if let Some(t) = patch.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         c.execute("UPDATE papers SET title = ?, updated_at = datetime('now') WHERE id = ?", params![t, id])
             .map_err(e)?;
@@ -331,12 +377,215 @@ pub fn stats(c: &Connection) -> Res<Stats> {
     c.query_row(
         "SELECT (SELECT count(*) FROM papers WHERE kind = 'paper'), (SELECT count(*) FROM papers WHERE kind = 'book'),
                 (SELECT count(*) FROM papers),
-                (SELECT count(*) FROM files WHERE missing = 0),
-                (SELECT count(*) FROM files WHERE missing = 1), (SELECT count(*) FROM folders)",
+                (SELECT count(*) FROM files WHERE missing = 0 AND ignored = 0),
+                (SELECT count(*) FROM files WHERE missing = 1 AND ignored = 0), (SELECT count(*) FROM folders),
+                (SELECT count(*) FROM ignored_hashes),
+                (SELECT count(*) FROM papers WHERE id NOT IN (SELECT paper_id FROM paper_collections)),
+                (SELECT count(*) FROM focus WHERE state = 'active')",
         [],
-        |r| Ok(Stats { papers: r.get(0)?, books: r.get(1)?, items: r.get(2)?, files: r.get(3)?, missing_files: r.get(4)?, folders: r.get(5)? }),
+        |r| Ok(Stats {
+            papers: r.get(0)?, books: r.get(1)?, items: r.get(2)?, files: r.get(3)?, missing_files: r.get(4)?,
+            folders: r.get(5)?, hidden: r.get(6)?, unfiled: r.get(7)?, focus: r.get(8)?,
+        }),
     )
     .map_err(e)
+}
+
+// ---- hidden (personal) files -------------------------------------------------
+
+/// Keep every file with this content out of the library. Returns how many items disappeared.
+pub fn hide_hash(c: &Connection, sha: &str, note: Option<&str>) -> Res<usize> {
+    c.execute("INSERT OR IGNORE INTO ignored_hashes(sha256, note) VALUES (?, ?)", params![sha, note]).map_err(e)?;
+    c.execute("UPDATE files SET ignored = 1, paper_id = NULL WHERE sha256 = ?", [sha]).map_err(e)?;
+    remove_orphans(c)
+}
+
+/// Hide an item: all of its files' contents go on the hidden list.
+pub fn hide_paper(c: &Connection, paper_id: i64) -> Res<usize> {
+    let shas: Vec<(String, String)> = {
+        let mut st = c.prepare("SELECT sha256, path FROM files WHERE paper_id = ?").map_err(e)?;
+        let rows = st.query_map([paper_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)?
+    };
+    if shas.is_empty() {
+        return Err("No such item".into());
+    }
+    let mut n = 0;
+    for (sha, path) in shas {
+        n += hide_hash(c, &sha, Some(&path))?;
+    }
+    Ok(n)
+}
+
+#[derive(Debug, Serialize)]
+pub struct HiddenFile {
+    pub sha256: String,
+    pub note: Option<String>,
+    pub paths: Vec<String>,
+}
+
+pub fn list_hidden(c: &Connection) -> Res<Vec<HiddenFile>> {
+    let mut st = c
+        .prepare(
+            "SELECT h.sha256, h.note, group_concat(f.path, char(10)) FROM ignored_hashes h
+             LEFT JOIN files f ON f.sha256 = h.sha256 GROUP BY h.sha256 ORDER BY h.added_at DESC",
+        )
+        .map_err(e)?;
+    let rows = st
+        .query_map([], |r| {
+            let paths: Option<String> = r.get(2)?;
+            Ok(HiddenFile {
+                sha256: r.get(0)?,
+                note: r.get(1)?,
+                paths: paths.map(|p| p.split('\n').map(String::from).collect()).unwrap_or_default(),
+            })
+        })
+        .map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// Un-hide: forget the placeholder rows so the next scan indexes those files normally.
+pub fn unhide_hash(c: &Connection, sha: &str) -> Res<Vec<i64>> {
+    c.execute("DELETE FROM ignored_hashes WHERE sha256 = ?", [sha]).map_err(e)?;
+    let folders: Vec<i64> = {
+        let mut st = c.prepare("SELECT DISTINCT folder_id FROM files WHERE sha256 = ? AND folder_id IS NOT NULL").map_err(e)?;
+        let rows = st.query_map([sha], |r| r.get(0)).map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)?
+    };
+    c.execute("DELETE FROM files WHERE sha256 = ? AND ignored = 1", [sha]).map_err(e)?;
+    Ok(folders)
+}
+
+fn remove_orphans(c: &Connection) -> Res<usize> {
+    c.execute(
+        "DELETE FROM papers WHERE id NOT IN (SELECT paper_id FROM files WHERE paper_id IS NOT NULL)",
+        [],
+    )
+    .map_err(e)
+}
+
+// ---- collections -----------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct Collection {
+    pub id: i64,
+    pub name: String,
+    pub parent_id: Option<i64>,
+    /// Items directly in this collection.
+    pub count: i64,
+}
+
+pub fn list_collections(c: &Connection) -> Res<Vec<Collection>> {
+    let mut st = c
+        .prepare(
+            "SELECT c.id, c.name, c.parent_id, count(pc.paper_id) FROM collections c
+             LEFT JOIN paper_collections pc ON pc.collection_id = c.id
+             GROUP BY c.id ORDER BY c.position, c.name COLLATE NOCASE",
+        )
+        .map_err(e)?;
+    let rows = st
+        .query_map([], |r| Ok(Collection { id: r.get(0)?, name: r.get(1)?, parent_id: r.get(2)?, count: r.get(3)? }))
+        .map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+fn find_collection(c: &Connection, name: &str, parent: Option<i64>) -> Res<Option<i64>> {
+    c.query_row(
+        "SELECT id FROM collections WHERE name = ?1 AND parent_id IS ?2",
+        params![name, parent],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(e)
+}
+
+pub fn create_collection(c: &Connection, name: &str, parent: Option<i64>) -> Res<i64> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('/') {
+        return Err("Collection names can't be empty or contain '/'.".into());
+    }
+    if let Some(id) = find_collection(c, name, parent)? {
+        return Ok(id);
+    }
+    c.execute("INSERT INTO collections(name, parent_id) VALUES (?, ?)", params![name, parent]).map_err(e)?;
+    Ok(c.last_insert_rowid())
+}
+
+/// Create (if needed) every level of "A/B/C" and return C's id.
+pub fn ensure_collection_path(c: &Connection, path: &str) -> Res<i64> {
+    let mut parent = None;
+    for part in path.split('/').map(str::trim).filter(|p| !p.is_empty()) {
+        parent = Some(create_collection(c, part, parent)?);
+    }
+    parent.ok_or_else(|| "Empty collection path".to_string())
+}
+
+/// "A/B/C" for every collection, by id.
+pub fn collection_paths(c: &Connection) -> Res<std::collections::HashMap<i64, String>> {
+    let all = list_collections(c)?;
+    let by_id: std::collections::HashMap<i64, &Collection> = all.iter().map(|x| (x.id, x)).collect();
+    let mut out = std::collections::HashMap::new();
+    for col in &all {
+        let mut parts = vec![col.name.clone()];
+        let mut cur = col.parent_id;
+        while let Some(pid) = cur {
+            let Some(p) = by_id.get(&pid) else { break };
+            parts.push(p.name.clone());
+            cur = p.parent_id;
+        }
+        parts.reverse();
+        out.insert(col.id, parts.join("/"));
+    }
+    Ok(out)
+}
+
+pub fn rename_collection(c: &Connection, id: i64, name: &str) -> Res<()> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('/') {
+        return Err("Collection names can't be empty or contain '/'.".into());
+    }
+    c.execute("UPDATE collections SET name = ? WHERE id = ?", params![name, id]).map_err(e)?;
+    Ok(())
+}
+
+/// Deletes the collection and its sub-collections. Items stay in the library.
+pub fn delete_collection(c: &Connection, id: i64) -> Res<()> {
+    c.execute("DELETE FROM collections WHERE id = ?", [id]).map_err(e)?;
+    Ok(())
+}
+
+pub fn add_to_collection(c: &Connection, collection_id: i64, paper_ids: &[i64]) -> Res<usize> {
+    let mut n = 0;
+    for pid in paper_ids {
+        n += c
+            .execute("INSERT OR IGNORE INTO paper_collections(paper_id, collection_id) VALUES (?, ?)", params![pid, collection_id])
+            .map_err(e)?;
+    }
+    Ok(n)
+}
+
+pub fn remove_from_collection(c: &Connection, collection_id: i64, paper_id: i64) -> Res<()> {
+    c.execute("DELETE FROM paper_collections WHERE paper_id = ? AND collection_id = ?", params![paper_id, collection_id])
+        .map_err(e)?;
+    Ok(())
+}
+
+/// The item that owns a file at this path (paths are compared as stored, then canonicalised).
+pub fn paper_for_path(c: &Connection, path: &str) -> Res<Option<i64>> {
+    let mut candidates = vec![path.to_string()];
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        candidates.push(canon.to_string_lossy().to_string());
+    }
+    for p in candidates {
+        let hit: Option<Option<i64>> = c
+            .query_row("SELECT paper_id FROM files WHERE path = ?", [&p], |r| r.get(0))
+            .optional()
+            .map_err(e)?;
+        if let Some(Some(id)) = hit {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 // ---- importing into the managed library folder ---------------------------
@@ -387,13 +636,17 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::{db, indexer::Indexer};
     use std::fs;
 
+    pub fn paper_stub() -> Paper {
+        Paper { id: 1, ..blank_paper() }
+    }
+
     /// A minimal, valid one-page PDF with an Info dictionary.
-    fn pdf_bytes(title: &str, author: &str, marker: &str) -> Vec<u8> {
+    pub fn pdf_bytes(title: &str, author: &str, marker: &str) -> Vec<u8> {
         use lopdf::{dictionary, Document, Object, Stream};
         let mut doc = Document::with_version("1.5");
         let pages_id = doc.new_object_id();

@@ -29,6 +29,7 @@ pub struct ScanStatus {
     pub moved: u64,
     pub duplicates: u64,
     pub missing: u64,
+    pub hidden: u64,
     pub errors: Vec<String>,
     pub queued: usize,
 }
@@ -59,8 +60,21 @@ pub fn is_supported(path: &Path) -> bool {
     crate::extract::format_of(path).is_some()
 }
 
-fn is_hidden(name: &std::ffi::OsStr) -> bool {
-    name.to_string_lossy().starts_with('.')
+/// Hidden folders, and software/package folders full of manuals that are nobody's library.
+fn skip_dir(name: &std::ffi::OsStr) -> bool {
+    const SKIP: &[&str] = &[
+        "node_modules", "site-packages", "dist-packages", "__pycache__", "__MACOSX", "x86_64-pc-linux-gnu-library",
+        "texmf-dist", "miniconda3", "anaconda3", "renv",
+    ];
+    let n = name.to_string_lossy();
+    n.starts_with('.') || SKIP.contains(&n.as_ref())
+}
+
+/// PaperGnome's own working folders (Focus) carry this marker so their PDF copies are not indexed.
+pub const IGNORE_MARKER: &str = ".papergnome-ignore";
+
+fn has_ignore_marker(e: &walkdir::DirEntry) -> bool {
+    e.file_type().is_dir() && e.path().join(IGNORE_MARKER).exists()
 }
 
 fn mtime(meta: &std::fs::Metadata) -> f64 {
@@ -147,7 +161,7 @@ impl Indexer {
             let walker = WalkDir::new(&root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| e.depth() == 0 || !is_hidden(e.file_name()));
+                .filter_entry(|e| e.depth() == 0 || !(skip_dir(e.file_name()) || has_ignore_marker(e)));
             for entry in walker.filter_map(Result::ok) {
                 let path = entry.path();
                 if !entry.file_type().is_file() || !is_supported(path) {
@@ -221,12 +235,20 @@ impl Indexer {
         }
 
         let digest = sha256_file(path).map_err(|e| e.to_string())?;
+        let hidden: bool = {
+            let c = self.db.lock().unwrap();
+            c.query_row("SELECT 1 FROM ignored_hashes WHERE sha256 = ?", [&digest], |_| Ok(()))
+                .optional()
+                .map_err(|e| e.to_string())?
+                .is_some()
+        };
 
         if let Some((id, ..)) = existing {
             let c = self.db.lock().unwrap();
             c.execute(
-                "UPDATE files SET sha256 = ?, size = ?, mtime = ?, missing = 0 WHERE id = ?",
-                params![digest, size, mt, id],
+                "UPDATE files SET sha256 = ?, size = ?, mtime = ?, missing = 0, ignored = ?,
+                    paper_id = CASE WHEN ? THEN NULL ELSE paper_id END WHERE id = ?",
+                params![digest, size, mt, hidden, hidden, id],
             )
             .map_err(|e| e.to_string())?;
             drop(c);
@@ -256,6 +278,19 @@ impl Indexer {
                 self.bump(|s| s.moved += 1);
                 return Ok(());
             }
+        }
+        if hidden {
+            // Personal file the user keeps out of the library: remember it so rescans skip it fast.
+            let c = self.db.lock().unwrap();
+            c.execute(
+                "INSERT INTO files(paper_id, folder_id, path, format, sha256, size, mtime, ignored)
+                 VALUES (NULL,?,?,?,?,?,?,1)",
+                params![folder_id, p, format, digest, size, mt],
+            )
+            .map_err(|e| e.to_string())?;
+            drop(c);
+            self.bump(|s| s.hidden += 1);
+            return Ok(());
         }
         if let Some((_, _, paper_id)) = same.first() {
             let c = self.db.lock().unwrap();

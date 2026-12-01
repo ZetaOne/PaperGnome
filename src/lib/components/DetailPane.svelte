@@ -1,16 +1,36 @@
 <script lang="ts">
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { openPath, revealPath, type Paper, type PaperPatch } from "$lib/api";
+  import { openPath, revealPath, tildify, type Collection, type Paper, type PaperPatch } from "$lib/api";
 
   let {
     paper,
     mobile = false,
+    collections,
+    labels,
     onpatch,
+    oncollection,
+    onhide,
+    onread,
+    onrefs,
   }: {
     paper: Paper;
     mobile?: boolean;
+    collections: Collection[];
+    labels: Map<number, string>;
     onpatch: (changes: PaperPatch) => void;
+    oncollection: (collectionId: number, add: boolean) => void;
+    onhide: () => void;
+    onread: (path: string) => void;
+    onrefs: () => void;
   } = $props();
+
+  const mine = $derived(paper.collections ?? []);
+  const others = $derived(
+    collections
+      .filter((c) => !mine.includes(c.id))
+      .map((c) => ({ id: c.id, label: labels.get(c.id) ?? c.name }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+  );
 
   let title = $state("");
   $effect(() => { title = paper.title ?? ""; });
@@ -54,6 +74,22 @@
     {/each}
   </div>
 
+  <div class="cols">
+    {#each mine as cid (cid)}
+      <span class="chip">{labels.get(cid) ?? "?"}<button class="ghost x" title="Remove from collection"
+            onclick={() => oncollection(cid, false)}>×</button></span>
+    {/each}
+    {#if others.length}
+      <select class="add" aria-label="Add to collection" value=""
+              onchange={(e) => { const v = Number((e.currentTarget as HTMLSelectElement).value); if (v) oncollection(v, true); (e.currentTarget as HTMLSelectElement).value = ""; }}>
+        <option value="" disabled>＋ Add to collection…</option>
+        {#each others as o (o.id)}<option value={o.id}>{o.label}</option>{/each}
+      </select>
+    {:else if !collections.length}
+      <span class="muted small">Create a collection in the sidebar to file this item.</span>
+    {/if}
+  </div>
+
   <dl>
     {#if paper.doi}
       <dt>DOI</dt>
@@ -74,20 +110,38 @@
     <dt>Added</dt><dd>{paper.added_at.slice(0, 10)}</dd>
   </dl>
 
+  {#if paper.kind === "paper"}
+    <button class="refs" onclick={onrefs} title="What this paper cites and who cites it; download the free ones">🌳 References & citations</button>
+  {/if}
+
   <h3>Files</h3>
   {#each paper.files ?? [] as f (f.id)}
     <div class="file" class:missing={f.missing}>
-      <div class="path mono" title={f.path}>{f.path}</div>
+      <div class="path mono" title={f.path}>{tildify(f.path)}</div>
       <div class="file-actions">
         <span class="muted">{f.format.toUpperCase()} · {f.missing ? "missing" : fmtSize(f.size)}</span>
-        <button disabled={!!f.missing} onclick={() => openPath(f.path)}>Open</button>
+        {#if f.format === "pdf"}
+          <button class="primary" disabled={!!f.missing} onclick={() => onread(f.path)} title="Read and highlight in PaperGnome">Read</button>
+        {/if}
+        <button disabled={!!f.missing} onclick={() => openPath(f.path)} title="Open in your default app">Open</button>
         {#if !mobile}<button disabled={!!f.missing} onclick={() => revealPath(f.path)}>Show in folder</button>{/if}
       </div>
     </div>
   {/each}
+
+  <button class="ghost hide" title="Keep this file out of the library (e.g. a personal document). It is not deleted."
+          onclick={onhide}>⊘ Hide from library</button>
 </section>
 
 <style>
+  .cols { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 9px; border-radius: 999px;
+          background: var(--selection); font-size: 12.5px; }
+  .x { padding: 0 5px; line-height: 18px; border-radius: 999px; }
+  .add { font-size: 12.5px; border: 1px dashed var(--border); background: transparent; border-radius: 999px; padding: 2px 8px; color: var(--text-muted); max-width: 100%; }
+  .small { font-size: 12px; }
+  .refs { align-self: flex-start; }
+  .hide { align-self: flex-start; color: var(--text-muted); font-size: 12.5px; margin-top: 6px; }
   section { padding: 16px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
   .title {
     font: inherit; font-size: 17px; font-weight: 700; line-height: 1.3; resize: none;

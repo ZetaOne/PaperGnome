@@ -24,6 +24,10 @@ mod imp {
     }
 
     impl Watchers {
+        fn in_ignored_tree(p: &Path) -> bool {
+            p.ancestors().skip(1).take(8).any(|a| a.join(crate::indexer::IGNORE_MARKER).exists())
+        }
+
         pub fn watch(&mut self, folder_id: i64, path: &str, indexer: Arc<Indexer>) {
             self.unwatch(folder_id);
             let (tx, rx) = channel::<()>();
@@ -33,7 +37,8 @@ mod imp {
                 if matches!(ev.kind, EventKind::Access(_)) {
                     return;
                 }
-                if ev.paths.iter().any(|p| is_supported(p) || p.extension().is_none()) {
+                // Changes inside PaperGnome's own Focus folders never need a rescan.
+                if ev.paths.iter().any(|p| (is_supported(p) || p.extension().is_none()) && !Self::in_ignored_tree(p)) {
                     let _ = tx.send(());
                 }
             };

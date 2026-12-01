@@ -35,7 +35,11 @@
   {#each papers as p (p.id)}
     <div id="paper-{p.id}" class="row" role="row" tabindex="-1"
          class:selected={p.id === selectedId} class:missing={p.missing}
-         onclick={() => onselect(p.id)} ondblclick={() => onopen(p)} onkeydown={() => {}}>
+         onclick={() => onselect(p.id)} ondblclick={() => onopen(p)} onkeydown={() => {}}
+         draggable="true" ondragstart={(e) => {
+           e.dataTransfer?.setData("application/x-papergnome-items", JSON.stringify([p.id]));
+           e.dataTransfer?.setData("text/plain", p.title ?? "");
+         }}>
       <span class="title" role="gridcell">
         {#if p.read_status === "unread"}<span class="unread" title="Unread"></span>{/if}
         {#if p.kind === "book"}<span class="kind" title="Book" aria-label="Book">📚</span>{/if}
