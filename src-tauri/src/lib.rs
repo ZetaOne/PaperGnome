@@ -7,6 +7,7 @@ mod annotations;
 mod db;
 mod extract;
 mod focus;
+mod gdrive;
 mod indexer;
 mod ink;
 mod library;
@@ -33,6 +34,7 @@ struct AppState {
     db: Db,
     data_dir: PathBuf,
     ai_job: ai::JobHandle,
+    drive: Arc<gdrive::Drive>,
     /// Default Focus root when the user has not chosen one.
     focus_default: PathBuf,
     indexer: Arc<Indexer>,
@@ -158,6 +160,10 @@ fn import_bytes(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) ->
     std::fs::write(library::unique_path(&dir, &name), data).map_err(|e| e.to_string())?;
     state.indexer.request_scan(id);
     Ok(())
+}
+
+pub(crate) fn lib_percent_decode(s: &str) -> String {
+    percent_decode(s)
 }
 
 fn percent_decode(s: &str) -> String {
@@ -313,6 +319,83 @@ fn get_focus_root(state: State<'_, AppState>) -> Res<String> {
 #[tauri::command]
 fn set_focus_root(state: State<'_, AppState>, path: String) -> Res<()> {
     focus::set_setting(&state.db.lock().unwrap(), "focus_root", &path)
+}
+
+// ---- Google Drive ------------------------------------------------------------------------------
+
+fn drive_client(state: &AppState) -> Res<gdrive::ClientConfig> {
+    gdrive::client(&state.db.lock().unwrap())?.ok_or_else(|| "Set up Google sign-in first".to_string())
+}
+
+#[tauri::command]
+fn drive_status(state: State<'_, AppState>) -> Res<gdrive::DriveStatus> {
+    gdrive::status(&state.drive, &state.db.lock().unwrap())
+}
+
+#[tauri::command]
+fn drive_set_client(state: State<'_, AppState>, client_id: String, client_secret: String) -> Res<()> {
+    gdrive::set_client(&state.db.lock().unwrap(), &gdrive::ClientConfig { client_id, client_secret })
+}
+
+/// Opens Google's sign-in page in the browser and waits (up to 5 minutes) for the user to allow.
+#[tauri::command]
+async fn drive_sign_in(app: tauri::AppHandle, state: State<'_, AppState>) -> Res<String> {
+    if cfg!(mobile) {
+        return Err("Google Drive sign-in needs the desktop app for now.".into());
+    }
+    let cfg = drive_client(&state)?;
+    let drive = state.drive.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let open = |url: &str| app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string());
+        gdrive::sign_in(&drive, &cfg, &open).map(|t| t.email)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn drive_sign_out(state: State<'_, AppState>) {
+    state.drive.sign_out();
+}
+
+#[tauri::command]
+async fn drive_folders(state: State<'_, AppState>, parent: String) -> Res<Vec<gdrive::DriveFolder>> {
+    let cfg = drive_client(&state)?;
+    let drive = state.drive.clone();
+    tauri::async_runtime::spawn_blocking(move || gdrive::folders(&drive, &cfg, &parent)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn drive_add_folder(state: State<'_, AppState>, id: String, name: String) -> Res<()> {
+    gdrive::add_folder(&state.db.lock().unwrap(), &id, &name)?;
+    start_drive_sync(&state)
+}
+
+#[tauri::command]
+fn drive_remove_folder(state: State<'_, AppState>, id: String) -> Res<()> {
+    gdrive::remove_folder(&state.db.lock().unwrap(), &id)
+}
+
+#[tauri::command]
+fn drive_sync(state: State<'_, AppState>) -> Res<()> {
+    start_drive_sync(&state)
+}
+
+fn start_drive_sync(state: &AppState) -> Res<()> {
+    let cfg = drive_client(state)?;
+    if state.drive.tokens.lock().unwrap().is_none() {
+        return Err("Sign in to Google first".into());
+    }
+    if state.drive.job.lock().unwrap().running {
+        return Ok(());
+    }
+    let (drive, db, indexer) = (state.drive.clone(), state.db.clone(), state.indexer.clone());
+    std::thread::spawn(move || {
+        if let Err(e) = gdrive::sync_all(&drive, &cfg, &db, &indexer) {
+            eprintln!("[drive] sync: {e}");
+        }
+    });
+    Ok(())
 }
 
 // ---- AI assistants --------------------------------------------------------------------------
@@ -490,7 +573,8 @@ fn init_state(data_dir: PathBuf, focus_default: PathBuf) -> Result<AppState, Box
         }
         indexer.request_scan(f.id); // catch up on changes made while closed
     }
-    Ok(AppState { db, data_dir, ai_job: Default::default(), focus_default, indexer, watchers: Mutex::new(watchers) })
+    let drive = Arc::new(gdrive::Drive::new(&data_dir));
+    Ok(AppState { db, drive, data_dir, ai_job: Default::default(), focus_default, indexer, watchers: Mutex::new(watchers) })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -525,6 +609,13 @@ pub fn run() {
                     .join("Focus")
             };
             let state = init_state(data_dir, focus_default)?;
+            // Auto-sync chosen Google Drive folders at start-up (desktop, signed in, any folders).
+            if cfg!(desktop) {
+                let has_folders = gdrive::synced(&state.db.lock().unwrap()).map(|f| !f.is_empty()).unwrap_or(false);
+                if has_folders && state.drive.tokens.lock().unwrap().is_some() {
+                    let _ = start_drive_sync(&state);
+                }
+            }
             // Installed builds register papergnome:// via their .desktop file; this covers dev and portable runs.
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
@@ -569,6 +660,14 @@ pub fn run() {
             sync_focus,
             get_focus_root,
             set_focus_root,
+            drive_status,
+            drive_set_client,
+            drive_sign_in,
+            drive_sign_out,
+            drive_folders,
+            drive_add_folder,
+            drive_remove_folder,
+            drive_sync,
             library_version,
             ai_status,
             ai_connect,

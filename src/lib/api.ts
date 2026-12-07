@@ -233,6 +233,24 @@ export const fetchReferences = (paperId: number) => invoke<RefTree>("fetch_refer
 export const downloadReferences = (paperId: number, ids: number[]) => invoke<void>("download_references", { paperId, ids });
 export const referencesJob = () => invoke<RefJob>("references_job");
 
+// ---- Google Drive -----------------------------------------------------------------------------
+
+export interface DriveSync { running: boolean; folder: string | null; checked: number; downloaded: number; skipped: number; failed: number; current: string | null; error: string | null; finished_at: string | null; }
+export interface DriveStatus {
+  configured: boolean; built_in_client: boolean; client_id: string;
+  signed_in: boolean; email: string; name: string;
+  folders: { id: string; name: string; last_sync: string | null; files: number }[];
+  sync: DriveSync;
+}
+export const driveStatus = () => invoke<DriveStatus>("drive_status");
+export const driveSetClient = (clientId: string, clientSecret: string) => invoke<void>("drive_set_client", { clientId, clientSecret });
+export const driveSignIn = () => invoke<string>("drive_sign_in");
+export const driveSignOut = () => invoke<void>("drive_sign_out");
+export const driveFolders = (parent: string) => invoke<{ id: string; name: string }[]>("drive_folders", { parent });
+export const driveAddFolder = (id: string, name: string) => invoke<void>("drive_add_folder", { id, name });
+export const driveRemoveFolder = (id: string) => invoke<void>("drive_remove_folder", { id });
+export const driveSync = () => invoke<void>("drive_sync");
+
 // ---- AI assistants ----------------------------------------------------------------------------
 
 export interface AiTarget { id: "claude_desktop" | "claude_code" | "codex"; name: string; available: boolean; connected: boolean; detail: string; }

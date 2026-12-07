@@ -133,6 +133,20 @@ CREATE TABLE IF NOT EXISTS ink (
     PRIMARY KEY (paper_id, surface, page)
 );
 
+-- Google Drive folders synced one way (Drive -> library) and the files fetched from them.
+CREATE TABLE IF NOT EXISTS drive_folders (
+    id        TEXT PRIMARY KEY,           -- Drive folder id
+    name      TEXT NOT NULL,
+    last_sync TEXT
+);
+CREATE TABLE IF NOT EXISTS drive_files (
+    file_id    TEXT PRIMARY KEY,          -- Drive file id
+    folder_id  TEXT NOT NULL,
+    md5        TEXT NOT NULL DEFAULT '',
+    modified   TEXT,
+    local_path TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

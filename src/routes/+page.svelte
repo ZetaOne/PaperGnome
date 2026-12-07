@@ -11,6 +11,7 @@
   import Reader from "$lib/components/Reader.svelte";
   import References from "$lib/components/References.svelte";
   import OrganizeAI from "$lib/components/OrganizeAI.svelte";
+  import GoogleDrive from "$lib/components/GoogleDrive.svelte";
   import { TEXT_SIZES, theme } from "$lib/theme.svelte";
   import { onOpenUrl, getCurrent as currentDeepLinks } from "@tauri-apps/plugin-deep-link";
 
@@ -38,6 +39,7 @@
   let reading = $state<{ paper: Paper; path: string; page: number } | null>(null);
   let refsFor = $state<Paper | null>(null);
   let aiOpen = $state(false);
+  let driveOpen = $state(false);
 
   const mobile = $derived(platform?.mobile ?? false);
 
@@ -96,6 +98,7 @@
   // AI apps connected through `papergnome mcp` write the library from another process:
   // notice it and refresh.
   let lastVersion: number | null = null;
+  let driveWasRunning = false;
   function watchExternal() {
     setInterval(async () => {
       try {
@@ -106,6 +109,15 @@
           if (selectedId != null) loadDetail(selectedId);
         }
         lastVersion = v;
+        // A Google Drive sync (e.g. the one at start-up) just finished: show what it fetched.
+        if (!mobile) {
+          const d = await api.driveStatus();
+          if (driveWasRunning && !d.sync.running) {
+            await refreshAll();
+            if (d.sync.downloaded && !driveOpen) notify(`Google Drive: ${d.sync.downloaded} new file${d.sync.downloaded === 1 ? "" : "s"}`);
+          }
+          driveWasRunning = d.sync.running;
+        }
       } catch {}
     }, 3000);
   }
@@ -251,7 +263,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (reading || refsFor || aiOpen) return;
+    if (reading || refsFor || aiOpen || driveOpen) return;
     if (e.ctrlKey || e.metaKey) {
       const i = TEXT_SIZES.indexOf(theme.size);
       if (e.key === "=" || e.key === "+") { e.preventDefault(); theme.setSize(TEXT_SIZES[Math.min(TEXT_SIZES.length - 1, i + 1)]); return; }
@@ -307,7 +319,7 @@
       <Sidebar {folders} {collections} {mobile} {counts} {view}
                onview={(v) => { view = v; selectedId = null; navOpen = false; }}
                onadd={addFolder} onrescan={rescan} onremove={removeFolder}
-               onchange={refreshAll} ondropitems={fileItems} />
+               onchange={refreshAll} ondropitems={fileItems} ondrive={() => (driveOpen = true)} />
     </div>
     {#if navOpen}<button class="scrim" aria-label="Close menu" onclick={() => (navOpen = false)}></button>{/if}
 
@@ -394,6 +406,10 @@
 {#if refsFor}
   <References paper={refsFor} onclose={() => (refsFor = null)} onnotify={notify} onlibrarychange={refreshAll}
               onopenpaper={async (id) => { refsFor = null; selectedId = id; const p = await api.getPaper(id).catch(() => null); if (p) openPaper(p); }} />
+{/if}
+
+{#if driveOpen}
+  <GoogleDrive onclose={() => (driveOpen = false)} onnotify={notify} onchange={refreshAll} />
 {/if}
 
 {#if aiOpen}

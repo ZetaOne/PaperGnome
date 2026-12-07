@@ -12,6 +12,7 @@
     counts,
     onview,
     onadd,
+    ondrive,
     onrescan,
     onremove,
     onchange,
@@ -24,6 +25,7 @@
     counts: Stats | null;
     onview: (v: View) => void;
     onadd: () => void;
+    ondrive?: () => void;
     onrescan: (id: number) => void;
     onremove: (f: Folder) => void;
     onchange: () => void;
@@ -198,6 +200,12 @@
       </div>
     {/each}
 
+    {#if !mobile && ondrive}
+      <button class="item top drive" onclick={ondrive} title="Sync folders from your Google Drive">
+        <span class="ico" aria-hidden="true">☁</span><span>Google Drive</span>
+      </button>
+    {/if}
+
     {#if (counts?.hidden ?? 0) > 0}
       <button class="item top hidden-link" class:active={is({ type: "hidden" })} onclick={() => onview({ type: "hidden" })}>
         <span class="ico" aria-hidden="true">⊘</span><span>Hidden files</span><span class="count">{counts?.hidden}</span>
@@ -243,6 +251,7 @@
   .hint { padding: 2px 8px; font-size: 12.5px; margin: 4px 0; }
   .error { color: var(--danger); font-size: 12px; margin: 2px 8px; }
   .edit { flex: 1; margin: 2px 0 2px 18px; padding: 4px 8px; font-size: 13px; }
+  .drive { margin-top: 4px; color: var(--text-muted); }
   .hidden-link { margin-top: 14px; color: var(--text-muted); }
   footer { padding: 8px; border-top: 1px solid var(--border); }
 </style>

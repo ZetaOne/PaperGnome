@@ -18,6 +18,7 @@ A local-first library that indexes the files already on your computer, right whe
   <a href="#-read-highlight-and-handwrite">Reader</a> ·
   <a href="#-focus-folders-and-obsidian">Focus & Obsidian</a> ·
   <a href="#-reference-tree">References</a> ·
+  <a href="#-google-drive">Google Drive</a> ·
   <a href="#-make-it-yours">Themes</a> ·
   <a href="#install">Install</a>
 </p>
@@ -147,6 +148,28 @@ The data comes from [OpenAlex](https://openalex.org) (with Crossref as a backup)
 
 ---
 
+## ☁ Google Drive
+
+Keep papers in Google Drive? Click **☁ Google Drive** in the sidebar, then **Sign in with Google**. Your browser opens Google's page; pick your account, press **Allow**, and you're done. Then **Add a Drive folder**: browse *My Drive* or *Shared with me*, and press **Sync** on the folders that hold your papers.
+
+- Every PDF and e-book in those folders (and their sub-folders) is downloaded into your library, keeping Drive's folder structure, and filed under **Google Drive › folder**.
+- PaperGnome checks for new or changed files **every time it starts**, or when you press **↻ Sync now**.
+- **Read-only and one-way:** nothing in your Drive is changed, and deleting a file in Drive doesn't delete your copy.
+
+<details><summary>First time: create your free Google "app ID" (about 10 minutes, once)</summary>
+
+Google requires every app that reads Drive to be registered. Release builds can carry a shared ID (set the `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` repository secrets); otherwise PaperGnome walks you through creating your own:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/projectcreate), create a project called *PaperGnome*.
+2. Enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com).
+3. In [Google Auth Platform](https://console.cloud.google.com/auth/overview), click *Get started*, choose **External**, then under **Audience** press **Publish app** (otherwise sign-ins expire after 7 days).
+4. Under **Clients**, create a **Desktop app** client and paste its ID and secret into PaperGnome.
+
+On first sign-in Google shows "Google hasn't verified this app"; choose *Advanced → Go to PaperGnome*. That warning is normal for personal apps.
+</details>
+
+---
+
 ## 🎨 Make it yours
 
 <p align="center"><img src="docs/themes.gif" width="860" alt="Cycling through the themes (Gnome Light, Catppuccin Mocha, Nord, Solarized, Catppuccin Latte, Gnome Dark), then larger text and a serif font"></p>
@@ -176,6 +199,7 @@ Click **Aa** at the bottom of the sidebar for seven themes (or follow the system
 
 - Your library is one SQLite file in your app data folder. PaperGnome has no account, no server and no telemetry.
 - **Network use is opt-in, per action:** the reference tree asks OpenAlex and Crossref about one paper, and "Download open-access" fetches public PDFs.
+- **Google Drive:** read-only access to the folders you choose. The sign-in is kept in `google-drive.json` in the app data folder, readable only by you. **Sign out** removes it.
 - **AI:** only the AI tool *you* run sees what it reads through PaperGnome's tools: titles, authors and the first page of items it looks at. That data goes to your own Claude or ChatGPT account.
 
 ## Install
@@ -226,6 +250,7 @@ src-tauri/src/
   refs.rs             reference tree (OpenAlex / Crossref) and open-access downloads
   mcp.rs              `papergnome mcp`: the library as an MCP server
   ai.rs               "Organise with AI": connections and the read-only plan runs
+  gdrive.rs           "Sign in with Google" (PKCE, loopback) and one-way Drive folder sync
   watcher.rs          folder watching (desktop)
 ```
 
@@ -239,6 +264,7 @@ Your library lives in the app data folder: `~/.local/share/app.papergnome` on Li
 - [x] Reader with highlights, handwriting, notebook, figure clipping, Focus folders, Obsidian notes
 - [x] Reference tree with open-access downloads
 - [x] Organise with AI (Claude Code / Codex) and the MCP connector
+- [x] Google Drive: sign in and auto-sync chosen folders
 - [ ] Online metadata for any item (Crossref, OpenAlex, arXiv, Open Library)
 - [ ] Open-access download for any DOI or arXiv link
 - [ ] Ask the AI about a paper; related papers from your library

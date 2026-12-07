@@ -15,6 +15,10 @@ permissions:
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  # Optional: a Google "Desktop app" OAuth client baked into release builds, so users can
+  # "Sign in with Google" without the one-time setup. Empty = users paste their own.
+  PAPERGNOME_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  PAPERGNOME_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
 
 jobs:
   create-release:
