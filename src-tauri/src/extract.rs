@@ -451,3 +451,36 @@ pub mod tests {
         assert_eq!((e.year, e.isbn.as_deref()), (Some(2007), Some("9780143039990")));
     }
 }
+
+/// Up to `max_chars` of a document's opening text, for AI assistants deciding what a file is.
+/// Uses `pdftotext` when installed (better spacing), otherwise lopdf. PDFs only.
+pub fn first_page_text(path: &Path, max_chars: usize) -> Option<String> {
+    if format_of(path).as_deref() != Some("pdf") {
+        return None;
+    }
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max_chars).collect::<String>();
+    if let Ok(out) = std::process::Command::new("pdftotext")
+        .args(["-l", "2", "-q"])
+        .arg(path)
+        .arg("-")
+        .output()
+    {
+        if out.status.success() {
+            let t = squash(&String::from_utf8_lossy(&out.stdout));
+            if t.len() > 40 {
+                return Some(t);
+            }
+        }
+    }
+    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX) > MAX_TEXT_BYTES {
+        return None;
+    }
+    std::panic::catch_unwind(|| {
+        let doc = lopdf::Document::load(path).ok()?;
+        doc.extract_text(&[1, 2]).ok()
+    })
+    .ok()
+    .flatten()
+    .map(|t| squash(&t))
+    .filter(|t| !t.is_empty())
+}

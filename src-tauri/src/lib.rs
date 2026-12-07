@@ -1,6 +1,7 @@
 //! PaperGnome: a local-first paper organiser. The whole core runs in Rust so the
 //! same code works on desktop and on phones.
 
+mod ai;
 pub mod cli;
 mod annotations;
 mod db;
@@ -9,6 +10,7 @@ mod focus;
 mod indexer;
 mod ink;
 mod library;
+mod mcp;
 mod plan;
 mod refs;
 mod watcher;
@@ -29,6 +31,8 @@ use watcher::Watchers;
 
 struct AppState {
     db: Db,
+    data_dir: PathBuf,
+    ai_job: ai::JobHandle,
     /// Default Focus root when the user has not chosen one.
     focus_default: PathBuf,
     indexer: Arc<Indexer>,
@@ -311,6 +315,57 @@ fn set_focus_root(state: State<'_, AppState>, path: String) -> Res<()> {
     focus::set_setting(&state.db.lock().unwrap(), "focus_root", &path)
 }
 
+// ---- AI assistants --------------------------------------------------------------------------
+
+/// Changes whenever another process (an AI app using `papergnome mcp`) writes the library.
+#[tauri::command]
+fn library_version(state: State<'_, AppState>) -> Res<i64> {
+    state.db.lock().unwrap().query_row("PRAGMA data_version", [], |r| r.get(0)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ai_status() -> Res<ai::AiStatus> {
+    tauri::async_runtime::spawn_blocking(ai::status).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ai_connect(target: String, on: bool) -> Res<ai::AiStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ai::connect(&target, on)?;
+        Ok(ai::status())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn ai_organize_start(state: State<'_, AppState>, request: ai::OrganizeRequest) -> Res<()> {
+    if cfg!(mobile) {
+        return Err("Organising with AI needs the desktop app.".into());
+    }
+    ai::start(state.db.clone(), state.ai_job.clone(), request, state.data_dir.clone())
+}
+
+#[tauri::command]
+fn ai_organize_status(state: State<'_, AppState>) -> ai::JobStatus {
+    ai::job_status(&state.ai_job)
+}
+
+#[tauri::command]
+fn ai_organize_cancel(state: State<'_, AppState>) {
+    ai::cancel(&state.ai_job)
+}
+
+#[tauri::command]
+fn ai_organize_clear(state: State<'_, AppState>) {
+    ai::clear(&state.ai_job)
+}
+
+#[tauri::command]
+fn ai_apply_plan(state: State<'_, AppState>, plan: ai::AiPlan) -> Res<ai::ApplyReport> {
+    ai::apply(&state.db.lock().unwrap(), &plan)
+}
+
 // ---- handwriting & figures ------------------------------------------------------------------
 
 #[tauri::command]
@@ -435,7 +490,7 @@ fn init_state(data_dir: PathBuf, focus_default: PathBuf) -> Result<AppState, Box
         }
         indexer.request_scan(f.id); // catch up on changes made while closed
     }
-    Ok(AppState { db, focus_default, indexer, watchers: Mutex::new(watchers) })
+    Ok(AppState { db, data_dir, ai_job: Default::default(), focus_default, indexer, watchers: Mutex::new(watchers) })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -514,6 +569,14 @@ pub fn run() {
             sync_focus,
             get_focus_root,
             set_focus_root,
+            library_version,
+            ai_status,
+            ai_connect,
+            ai_organize_start,
+            ai_organize_status,
+            ai_organize_cancel,
+            ai_organize_clear,
+            ai_apply_plan,
             get_ink,
             save_ink,
             delete_notebook_page,

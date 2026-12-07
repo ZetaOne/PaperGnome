@@ -10,6 +10,7 @@
   import DetailPane from "$lib/components/DetailPane.svelte";
   import Reader from "$lib/components/Reader.svelte";
   import References from "$lib/components/References.svelte";
+  import OrganizeAI from "$lib/components/OrganizeAI.svelte";
   import { TEXT_SIZES, theme } from "$lib/theme.svelte";
   import { onOpenUrl, getCurrent as currentDeepLinks } from "@tauri-apps/plugin-deep-link";
 
@@ -36,6 +37,7 @@
   let searchEl: HTMLInputElement | undefined = $state();
   let reading = $state<{ paper: Paper; path: string; page: number } | null>(null);
   let refsFor = $state<Paper | null>(null);
+  let aiOpen = $state(false);
 
   const mobile = $derived(platform?.mobile ?? false);
 
@@ -91,6 +93,23 @@
     } catch {}
   }
 
+  // AI apps connected through `papergnome mcp` write the library from another process:
+  // notice it and refresh.
+  let lastVersion: number | null = null;
+  function watchExternal() {
+    setInterval(async () => {
+      try {
+        const v = await api.libraryVersion();
+        if (lastVersion != null && v !== lastVersion) {
+          await loadFolders();
+          await loadPapers();
+          if (selectedId != null) loadDetail(selectedId);
+        }
+        lastVersion = v;
+      } catch {}
+    }, 3000);
+  }
+
   onMount(() => {
     let timer: ReturnType<typeof setInterval>;
     (async () => {
@@ -100,6 +119,7 @@
         await Promise.all([loadFolders(), loadPapers()]);
         ready = true;
         timer = setInterval(pollScan, 1200);
+        watchExternal();
         // papergnome://open?paper=12&page=4 links (from Obsidian notes).
         currentDeepLinks().then((u) => u && handleLinks(u)).catch(() => {});
         onOpenUrl(handleLinks).catch(() => {});
@@ -231,7 +251,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (reading || refsFor) return;
+    if (reading || refsFor || aiOpen) return;
     if (e.ctrlKey || e.metaKey) {
       const i = TEXT_SIZES.indexOf(theme.size);
       if (e.key === "=" || e.key === "+") { e.preventDefault(); theme.setSize(TEXT_SIZES[Math.min(TEXT_SIZES.length - 1, i + 1)]); return; }
@@ -302,6 +322,7 @@
           <option value="year">Year</option>
           <option value="rating">Rating</option>
         </select>
+        {#if !mobile}<button onclick={() => (aiOpen = true)} title="Organise your library with Claude or ChatGPT, using the account you already have">✨ Organise</button>{/if}
         <button onclick={importPdfs} title="Copy papers or books into the PaperGnome library">Import</button>
         {#if !mobile}<button class="primary" onclick={addFolder}>Add folder</button>{/if}
       </header>
@@ -373,6 +394,10 @@
 {#if refsFor}
   <References paper={refsFor} onclose={() => (refsFor = null)} onnotify={notify} onlibrarychange={refreshAll}
               onopenpaper={async (id) => { refsFor = null; selectedId = id; const p = await api.getPaper(id).catch(() => null); if (p) openPaper(p); }} />
+{/if}
+
+{#if aiOpen}
+  <OrganizeAI {collections} {labels} {counts} onclose={() => (aiOpen = false)} onnotify={notify} onapplied={refreshAll} />
 {/if}
 
 {#if toast}<div class="toast" role="status">{toast}</div>{/if}

@@ -308,6 +308,12 @@
       vps = { ...vps, [n]: vp };
       const text = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: tl, viewport: vp });
       await text.render();
+      // As in PDF.js's viewer: an end-of-content block keeps drag-selection sane over blank
+      // areas (without it WebKit/Chromium jump the selection to the top of the page).
+      const end = document.createElement("div");
+      end.className = "endOfContent";
+      tl.append(end);
+      endDivs.set(tl, end);
     } catch (e) {
       renderedAt.delete(n);
       console.warn("page", n, e);
@@ -319,7 +325,49 @@
     renderedAt.delete(n);
     const el = pageEls.get(n);
     el?.querySelector("canvas")?.remove();
-    el?.querySelector(".textLayer")?.replaceChildren();
+    const tl = el?.querySelector(".textLayer") as HTMLDivElement | null;
+    if (tl) { endDivs.delete(tl); tl.replaceChildren(); }
+  }
+
+  // ---- PDF.js selection helper (port of TextLayerBuilder's global selection listener) ----
+  const endDivs = new Map<HTMLDivElement, HTMLDivElement>();
+  let prevRange: Range | null = null;
+
+  function resetEnd(tl: HTMLDivElement, end: HTMLDivElement) {
+    tl.append(end);
+    end.style.width = "";
+    end.style.height = "";
+    tl.classList.remove("selecting");
+  }
+
+  function trackSelection() {
+    const sel = document.getSelection();
+    if (!sel || sel.rangeCount === 0) {
+      for (const [tl, end] of endDivs) resetEnd(tl, end);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    for (const [tl, end] of endDivs) {
+      if (range.intersectsNode(tl)) tl.classList.add("selecting");
+      else resetEnd(tl, end);
+    }
+    const modifyStart = !!prevRange && (
+      range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0 ||
+      range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0);
+    let anchor: Node | null = modifyStart ? range.startContainer : range.endContainer;
+    if (anchor?.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode;
+    const tl = (anchor as Element | null)?.parentElement?.closest(".textLayer") as HTMLDivElement | null;
+    const end = tl ? endDivs.get(tl) : undefined;
+    if (tl && end && anchor && anchor !== tl && (anchor as Element).parentElement) {
+      end.style.width = tl.style.width;
+      end.style.height = tl.style.height;
+      (anchor as Element).parentElement!.insertBefore(end, modifyStart ? anchor : anchor.nextSibling);
+    }
+    prevRange = range.cloneRange();
+  }
+
+  function endSelecting() {
+    for (const [tl, end] of endDivs) resetEnd(tl, end);
   }
 
   // ---- navigation & zoom ----------------------------------------------------------
@@ -477,6 +525,7 @@
   }
 
   function onSelectionChange() {
+    trackSelection();
     clearTimeout(selTimer);
     if (pointerDown) return;
     selTimer = setTimeout(afterSelect, mobile ? 450 : 250); // touch / keyboard selections
@@ -742,8 +791,8 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="viewer" bind:this={viewer} onscroll={onScroll} onwheel={onWheel}
          class:tool-note={tool === "note"} class:tool-hl={tool === "highlight"}
-         onpointerdown={() => { pointerDown = true; }}
-         onpointerup={() => { pointerDown = false; setTimeout(afterSelect, 10); }}
+         onpointerdown={(e) => { pointerDown = true; ((e.target as Element).closest?.(".textLayer") as HTMLElement | null)?.classList.add("selecting"); }}
+         onpointerup={() => { pointerDown = false; endSelecting(); setTimeout(afterSelect, 10); }}
          onpointercancel={() => (pointerDown = false)}>
       {#if loadError}
         <div class="msg"><h3>Couldn't open this PDF</h3><p class="muted">{loadError}</p></div>

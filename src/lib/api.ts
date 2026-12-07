@@ -233,6 +233,37 @@ export const fetchReferences = (paperId: number) => invoke<RefTree>("fetch_refer
 export const downloadReferences = (paperId: number, ids: number[]) => invoke<void>("download_references", { paperId, ids });
 export const referencesJob = () => invoke<RefJob>("references_job");
 
+// ---- AI assistants ----------------------------------------------------------------------------
+
+export interface AiTarget { id: "claude_desktop" | "claude_code" | "codex"; name: string; available: boolean; connected: boolean; detail: string; }
+export interface AiStatus { targets: AiTarget[]; engines: ("claude" | "codex")[]; command: string; }
+export interface AiPlan {
+  summary: string;
+  collections: { path: string; paper_ids: number[] }[];
+  hide: { id: number; reason: string }[];
+  updates: { id: number; title?: string | null; authors?: string[] | null; year?: number | null; kind?: string | null }[];
+}
+export interface PreviewPaper { id: number; title: string; year: number | null; }
+export interface AiPreview {
+  plan: AiPlan;
+  collections: { path: string; exists: boolean; papers: PreviewPaper[] }[];
+  hide: [PreviewPaper, string][];
+  updates: [PreviewPaper, AiPlan["updates"][number]][];
+  unknown_ids: number[];
+}
+export interface AiJob { running: boolean; engine: string; seconds: number; log: string[]; error: string | null; preview: AiPreview | null; }
+export interface OrganizeRequest { engine: "claude" | "codex"; scope: "unfiled" | "all" | "collection"; collection?: string | null; instructions: string; }
+
+export const libraryVersion = () => invoke<number>("library_version");
+export const aiStatus = () => invoke<AiStatus>("ai_status");
+export const aiConnect = (target: string, on: boolean) => invoke<AiStatus>("ai_connect", { target, on });
+export const aiOrganizeStart = (request: OrganizeRequest) => invoke<void>("ai_organize_start", { request });
+export const aiOrganizeStatus = () => invoke<AiJob>("ai_organize_status");
+export const aiOrganizeCancel = () => invoke<void>("ai_organize_cancel");
+export const aiOrganizeClear = () => invoke<void>("ai_organize_clear");
+export const aiApplyPlan = (plan: AiPlan) =>
+  invoke<{ collections_created: number; filed: number; hidden: number; updated: number }>("ai_apply_plan", { plan });
+
 /** "Parent › Child" labels for every collection. */
 export function collectionLabels(cols: Collection[]): Map<number, string> {
   const byId = new Map(cols.map((c) => [c.id, c]));

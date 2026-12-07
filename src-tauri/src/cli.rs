@@ -19,6 +19,9 @@ USAGE:
   papergnome organize PLAN.json           Apply a library plan (link folders, hide personal files,
                                           file items into collections, fix metadata)
   papergnome organize PLAN.json --dry-run Check a plan without changing anything
+  papergnome mcp [--read-only]            Serve the library to AI apps over MCP (stdio). Add it to the
+                                          Claude desktop app, Claude Code or Codex, or use the app's
+                                          'Organise with AI' > 'Connect apps' to do it for you
 
 OPTIONS:
   --data-dir DIR   Use a library other than the default one
@@ -49,7 +52,7 @@ pub fn default_data_dir() -> PathBuf {
 pub fn run_if_cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first()?.as_str();
-    if !matches!(cmd, "organize" | "export" | "-h" | "--help" | "help") {
+    if !matches!(cmd, "organize" | "export" | "mcp" | "-h" | "--help" | "help") {
         return None;
     }
     Some(match run(&args) {
@@ -97,6 +100,7 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
             Ok(())
         }
+        "mcp" => crate::mcp::serve(db, args.iter().any(|a| a == "--read-only")),
         _ => unreachable!(),
     }
 }
