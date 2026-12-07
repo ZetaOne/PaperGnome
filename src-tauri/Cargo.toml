@@ -1,6 +1,6 @@
 [package]
 name = "papergnome"
-version = "0.2.1"
+version = "0.2.2"
 description = "PaperGnome: a local-first paper organiser"
 authors = []
 edition = "2024"
