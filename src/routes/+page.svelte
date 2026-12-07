@@ -241,10 +241,28 @@
     await loadPapers();
   }
 
+  /** Local copy of a file (Google Drive items download on demand), or null on failure. */
+  async function local(path: string): Promise<string | null> {
+    if (!api.isCloud(path)) return path;
+    notify("Downloading from Google Drive…");
+    try { return await api.localFile(path); }
+    catch (e) { notify(api.errMsg(e)); return null; }
+  }
+
+  async function readPaperAt(p: Paper, path: string, page = 1) {
+    const l = await local(path);
+    if (l) reading = { paper: p, path: l, page };
+  }
+
+  async function openFile(path: string) {
+    const l = await local(path);
+    if (l) api.openPath(l).catch((e) => notify(api.errMsg(e)));
+  }
+
   function openPaper(p: Paper, page = 1) {
     if (!p.file_path || p.missing) { notify("This item's file is missing."); return; }
-    if (p.format === "pdf") reading = { paper: p, path: p.file_path, page };
-    else api.openPath(p.file_path).catch((e) => notify(api.errMsg(e)));
+    if (p.format === "pdf") readPaperAt(p, p.file_path, page);
+    else openFile(p.file_path);
   }
 
   async function handleLinks(urls: string[]) {
@@ -385,7 +403,8 @@
         <button class="ghost back" onclick={() => (selectedId = null)}>‹ Back</button>
         <DetailPane paper={detail} {mobile} {collections} {labels} onpatch={patch}
                     oncollection={setCollection} onhide={hideCurrent}
-                    onread={(path) => detail && (reading = { paper: detail, path, page: 1 })}
+                    onread={(path) => detail && readPaperAt(detail, path)}
+                    onopenfile={openFile}
                     onrefs={() => (refsFor = detail)} />
       {:else}
         <div class="center muted">Select a paper or book</div>

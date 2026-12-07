@@ -399,6 +399,67 @@ pub struct JobStatus {
     pub log: Vec<String>,
     pub error: Option<String>,
     pub preview: Option<Preview>,
+    /// Items in scope.
+    pub total: usize,
+    /// 0..1, measured from what the AI has read and written (estimated for Codex).
+    pub progress: f32,
+    pub phase: String,
+    pub eta_seconds: Option<u64>,
+}
+
+/// What we can observe of a run, for the progress bar.
+#[derive(Default)]
+struct Track {
+    listed: usize,
+    inspected: usize,
+    out_chars: usize,
+    best: f32,
+    eta: Option<f64>,
+}
+
+impl Track {
+    /// Rough size of the final JSON plan for `n` items (ids, collection paths, summary).
+    fn expected_chars(n: usize) -> f64 {
+        500.0 + n as f64 * 6.5 + (n as f64 / 12.0 + 8.0) * 70.0
+    }
+
+    fn update(&mut self, n: usize, elapsed: f64, engine: &str, running: bool) -> (f32, String, Option<u64>) {
+        let n1 = n.max(1);
+        // Prior for an untouched run: start-up plus a little per item.
+        let prior = 25.0 + 0.16 * n as f64;
+        let (raw, phase) = if engine != "claude" {
+            ((elapsed / prior).min(0.95) as f32, "Working…".to_string())
+        } else {
+            let read = (self.listed as f32 / n1 as f32).min(1.0);
+            let look = (self.inspected as f32 / (n1 as f32 / 60.0).max(1.0)).min(1.0);
+            let write = (self.out_chars as f64 / Self::expected_chars(n)).min(0.97) as f32;
+            let p = 0.04 + 0.34 * read + 0.10 * look + 0.50 * write;
+            let phase = if self.out_chars > 40 {
+                "Writing the plan".to_string()
+            } else if self.inspected > 0 && read >= 1.0 {
+                "Looking closely at unclear items".to_string()
+            } else if self.listed > 0 {
+                format!("Reading your library ({} of {})", self.listed.min(n), n)
+            } else {
+                "Starting".to_string()
+            };
+            // Between signals, creep forward on time so the bar never looks stuck.
+            let creep = ((elapsed / prior) as f32 * 0.6).min(0.9);
+            (p.max(creep.min(p + 0.08)), phase)
+        };
+        if !running {
+            return (1.0, "Done".into(), None);
+        }
+        self.best = self.best.max(raw.min(0.98));
+        let p = self.best as f64;
+        let est = if p > 0.12 && elapsed > 8.0 { elapsed * (1.0 - p) / p } else { (prior - elapsed).max(10.0) };
+        let eta = match self.eta {
+            Some(prev) => 0.7 * prev + 0.3 * est,
+            None => est,
+        };
+        self.eta = Some(eta);
+        (self.best, phase, Some(eta.round() as u64))
+    }
 }
 
 #[derive(Default)]
@@ -406,6 +467,7 @@ pub struct Job {
     status: JobStatus,
     started: Option<Instant>,
     child: Option<Child>,
+    track: Track,
 }
 
 pub type JobHandle = Arc<Mutex<Job>>;
@@ -476,7 +538,21 @@ pub fn start(db: Db, job: JobHandle, req: OrganizeRequest, data_dir: PathBuf) ->
             return Err("An AI run is already in progress".into());
         }
     }
-    let overview = crate::mcp::overview(&db.lock().unwrap())?;
+    let (overview, total) = {
+        let c = db.lock().unwrap();
+        let mut q = library::PaperQuery { limit: Some(1), ..Default::default() };
+        match req.scope.as_str() {
+            "unfiled" => q.unfiled = true,
+            "collection" => {
+                q.collection_id = crate::mcp::collection_id(&c, req.collection.as_deref().unwrap_or(""))?;
+            }
+            _ => {}
+        }
+        (crate::mcp::overview(&c)?, library::list_papers(&c, &q)?.total as usize)
+    };
+    if total == 0 {
+        return Err("Nothing to organise in that scope.".into());
+    }
     let text = prompt(&req, &overview);
     let exe = self_exe();
     let data = data_dir.to_string_lossy().to_string();
@@ -488,7 +564,7 @@ pub fn start(db: Db, job: JobHandle, req: OrganizeRequest, data_dir: PathBuf) ->
             let mut c = Command::new(claude);
             c.arg("-p")
                 .arg(&text)
-                .args(["--output-format", "stream-json", "--verbose"])
+                .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"])
                 .args(["--strict-mcp-config", "--mcp-config"])
                 .arg(mcp.to_string())
                 // No built-in tools (no shell, no file access): only PaperGnome's read-only tools.
@@ -517,7 +593,8 @@ pub fn start(db: Db, job: JobHandle, req: OrganizeRequest, data_dir: PathBuf) ->
     let stderr = child.stderr.take().unwrap();
     {
         let mut j = job.lock().unwrap();
-        j.status = JobStatus { running: true, engine: req.engine.clone(), ..Default::default() };
+        j.status = JobStatus { running: true, engine: req.engine.clone(), total, ..Default::default() };
+        j.track = Track::default();
         j.started = Some(Instant::now());
         j.child = Some(child);
     }
@@ -543,10 +620,29 @@ pub fn start(db: Db, job: JobHandle, req: OrganizeRequest, data_dir: PathBuf) ->
             let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
             if engine == "claude" {
                 match ev["type"].as_str() {
+                    Some("stream_event") => {
+                        let d = &ev["event"]["delta"];
+                        if ev["event"]["type"] == "content_block_delta" && d["type"] == "text_delta" {
+                            job.lock().unwrap().track.out_chars += d["text"].as_str().map(str::len).unwrap_or(0);
+                        }
+                    }
                     Some("assistant") => {
                         for block in ev["message"]["content"].as_array().into_iter().flatten() {
                             match block["type"].as_str() {
-                                Some("tool_use") => push_log(&job, tool_label(block["name"].as_str().unwrap_or(""), &block["input"])),
+                                Some("tool_use") => {
+                                    let name = block["name"].as_str().unwrap_or("");
+                                    {
+                                        let mut j = job.lock().unwrap();
+                                        if name.ends_with("search_papers") {
+                                            let i = &block["input"];
+                                            let seen = (i["offset"].as_u64().unwrap_or(0) + i["limit"].as_u64().unwrap_or(100)) as usize;
+                                            j.track.listed = j.track.listed.max(seen);
+                                        } else if name.ends_with("get_papers") {
+                                            j.track.inspected += 1;
+                                        }
+                                    }
+                                    push_log(&job, tool_label(name, &block["input"]))
+                                }
                                 Some("text") => {
                                     let t = block["text"].as_str().unwrap_or("").trim();
                                     if !t.is_empty() && !t.starts_with('{') && !t.starts_with("```") {
@@ -619,10 +715,17 @@ pub fn start(db: Db, job: JobHandle, req: OrganizeRequest, data_dir: PathBuf) ->
 }
 
 pub fn job_status(job: &JobHandle) -> JobStatus {
-    let j = job.lock().unwrap();
+    let mut j = job.lock().unwrap();
     let mut s = j.status.clone();
+    let elapsed = j.started.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
     if s.running {
-        s.seconds = j.started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        s.seconds = elapsed as u64;
+    }
+    if s.running || s.preview.is_some() {
+        let (p, phase, eta) = j.track.update(s.total, elapsed, &s.engine, s.running);
+        s.progress = p;
+        s.phase = phase;
+        s.eta_seconds = eta;
     }
     s
 }
@@ -666,6 +769,26 @@ mod tests {
         assert_eq!((r.collections_created, r.filed, r.updated), (2, 1, 1));
         assert_eq!(library::get_paper(&c, 1).unwrap().title.as_deref(), Some("Odor coding"));
         assert!(extract_json("no json here").is_none());
+    }
+
+    #[test]
+    fn progress_is_monotonic_and_finishes() {
+        let mut t = Track::default();
+        let n = 1300;
+        let (p0, phase0, eta0) = t.update(n, 1.0, "claude", true);
+        assert!(p0 < 0.1 && phase0 == "Starting" && eta0.unwrap() > 100);
+        t.listed = 600;
+        let (p1, phase1, _) = t.update(n, 30.0, "claude", true);
+        assert!(p1 > p0 && phase1.starts_with("Reading your library (600 of 1300)"));
+        t.listed = 1400;
+        t.out_chars = (Track::expected_chars(n) / 2.0) as usize;
+        let (p2, phase2, eta2) = t.update(n, 120.0, "claude", true);
+        assert!(p2 > p1 && p2 < 0.98 && phase2 == "Writing the plan" && eta2.is_some());
+        t.out_chars = 0; // never goes backwards
+        assert!(t.update(n, 121.0, "claude", true).0 >= p2);
+        assert_eq!(t.update(n, 130.0, "claude", false).0, 1.0);
+        let (pc, _, _) = Track::default().update(100, 20.0, "codex", true);
+        assert!(pc > 0.0 && pc < 0.95);
     }
 
     #[test]

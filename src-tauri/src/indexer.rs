@@ -267,7 +267,8 @@ impl Indexer {
             rows.filter_map(Result::ok).collect()
         };
         for (id, old_path, _) in &same {
-            if !Path::new(old_path).exists() {
+            // Google Drive items aren't files on disk; a local copy is linked, not "moved".
+            if !old_path.starts_with("gdrive:") && !Path::new(old_path).exists() {
                 let c = self.db.lock().unwrap();
                 c.execute(
                     "UPDATE files SET path = ?, folder_id = ?, size = ?, mtime = ?, missing = 0 WHERE id = ?",

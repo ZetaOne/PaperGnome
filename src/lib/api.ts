@@ -241,6 +241,7 @@ export interface DriveStatus {
   signed_in: boolean; email: string; name: string;
   folders: { id: string; name: string; last_sync: string | null; files: number }[];
   sync: DriveSync;
+  cache_files: number; cache_bytes: number; cache_keep: number;
 }
 export const driveStatus = () => invoke<DriveStatus>("drive_status");
 export const driveSetClient = (clientId: string, clientSecret: string) => invoke<void>("drive_set_client", { clientId, clientSecret });
@@ -250,6 +251,14 @@ export const driveFolders = (parent: string) => invoke<{ id: string; name: strin
 export const driveAddFolder = (id: string, name: string) => invoke<void>("drive_add_folder", { id, name });
 export const driveRemoveFolder = (id: string) => invoke<void>("drive_remove_folder", { id });
 export const driveSync = () => invoke<void>("drive_sync");
+/** Local path for a library file; Google Drive items are downloaded on demand. */
+export const localFile = (path: string) => invoke<string>("local_file", { path });
+export const isCloud = (path: string | null | undefined) => !!path && path.startsWith("gdrive:");
+/** "gdrive:<id>/<name>" -> Drive id */
+export const cloudId = (path: string) => path.slice(7).split("/")[0];
+/** Paths as shown to people: "~/Papers/x.pdf", or "Google Drive › x.pdf". */
+export const displayPath = (path: string) =>
+  isCloud(path) ? `Google Drive › ${path.slice(path.indexOf("/") + 1)}` : tildify(path);
 
 // ---- AI assistants ----------------------------------------------------------------------------
 
@@ -269,7 +278,10 @@ export interface AiPreview {
   updates: [PreviewPaper, AiPlan["updates"][number]][];
   unknown_ids: number[];
 }
-export interface AiJob { running: boolean; engine: string; seconds: number; log: string[]; error: string | null; preview: AiPreview | null; }
+export interface AiJob {
+  running: boolean; engine: string; seconds: number; log: string[]; error: string | null; preview: AiPreview | null;
+  total: number; progress: number; phase: string; eta_seconds: number | null;
+}
 export interface OrganizeRequest { engine: "claude" | "codex"; scope: "unfiled" | "all" | "collection"; collection?: string | null; instructions: string; }
 
 export const libraryVersion = () => invoke<number>("library_version");

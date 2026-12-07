@@ -149,7 +149,11 @@ pub fn deep_link(paper_id: i64, page: Option<i64>) -> String {
 // ---- creating and syncing --------------------------------------------------------
 
 fn main_file(p: &Paper) -> Option<String> {
-    p.files.as_ref()?.iter().find(|f| !f.missing).map(|f| f.path.clone())
+    // Google Drive items count only when they have been downloaded (opened) once.
+    p.files.as_ref()?.iter().filter(|f| !f.missing).find_map(|f| match crate::gdrive::parse_cloud(&f.path) {
+        Some(_) => crate::gdrive::cached(&f.path).map(|p| p.to_string_lossy().to_string()),
+        None => Some(f.path.clone()),
+    })
 }
 
 fn yaml_str(s: &str) -> String {

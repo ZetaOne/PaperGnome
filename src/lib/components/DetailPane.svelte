@@ -1,6 +1,6 @@
 <script lang="ts">
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { openPath, revealPath, tildify, type Collection, type Paper, type PaperPatch } from "$lib/api";
+  import { cloudId, displayPath, isCloud, revealPath, type Collection, type Paper, type PaperPatch } from "$lib/api";
 
   let {
     paper,
@@ -12,6 +12,7 @@
     onhide,
     onread,
     onrefs,
+    onopenfile,
   }: {
     paper: Paper;
     mobile?: boolean;
@@ -22,6 +23,7 @@
     onhide: () => void;
     onread: (path: string) => void;
     onrefs: () => void;
+    onopenfile: (path: string) => void;
   } = $props();
 
   const mine = $derived(paper.collections ?? []);
@@ -117,14 +119,16 @@
   <h3>Files</h3>
   {#each paper.files ?? [] as f (f.id)}
     <div class="file" class:missing={f.missing}>
-      <div class="path mono" title={f.path}>{tildify(f.path)}</div>
+      <div class="path mono" title={isCloud(f.path) ? "Stays in Google Drive; downloaded when you open it" : f.path}>{isCloud(f.path) ? "☁ " : ""}{displayPath(f.path)}</div>
       <div class="file-actions">
         <span class="muted">{f.format.toUpperCase()} · {f.missing ? "missing" : fmtSize(f.size)}</span>
         {#if f.format === "pdf"}
           <button class="primary" disabled={!!f.missing} onclick={() => onread(f.path)} title="Read and highlight in PaperGnome">Read</button>
         {/if}
-        <button disabled={!!f.missing} onclick={() => openPath(f.path)} title="Open in your default app">Open</button>
-        {#if !mobile}<button disabled={!!f.missing} onclick={() => revealPath(f.path)}>Show in folder</button>{/if}
+        <button disabled={!!f.missing} onclick={() => onopenfile(f.path)} title="Open in your default app">Open</button>
+        {#if isCloud(f.path)}
+          <button onclick={() => openUrl(`https://drive.google.com/file/d/${cloudId(f.path)}/view`)}>Open in Drive</button>
+        {:else if !mobile}<button disabled={!!f.missing} onclick={() => revealPath(f.path)}>Show in folder</button>{/if}
       </div>
     </div>
   {/each}

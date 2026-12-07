@@ -193,7 +193,14 @@ pub fn get_many(c: &Connection, a: &Value) -> Res<Value> {
         match library::get_paper(c, id) {
             Ok(p) => {
                 let text = if chars > 0 {
-                    p.file_path.as_deref().filter(|_| !p.missing).and_then(|f| crate::extract::first_page_text(Path::new(f), chars))
+                    let stored: Option<String> =
+                        c.query_row("SELECT text FROM page_text WHERE paper_id = ?", [id], |r| r.get(0)).ok();
+                    stored.map(|t| t.chars().take(chars).collect()).or_else(|| {
+                        p.file_path
+                            .as_deref()
+                            .filter(|f| !p.missing && !f.starts_with("gdrive:"))
+                            .and_then(|f| crate::extract::first_page_text(Path::new(f), chars))
+                    })
                 } else {
                     None
                 };

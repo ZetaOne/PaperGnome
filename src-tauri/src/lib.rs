@@ -247,7 +247,8 @@ fn read_paper_file(state: State<'_, AppState>, path: String) -> Res<tauri::ipc::
         let c = state.db.lock().unwrap();
         let known = library::paper_for_path(&c, &path)?.is_some();
         let root = focus::root(&c, &state.focus_default)?;
-        if !known && !std::path::Path::new(&path).starts_with(&root) {
+        let p = std::path::Path::new(&path);
+        if !known && !p.starts_with(&root) && !gdrive::is_cache_path(p) {
             return Err("That file is not in the library".into());
         }
     }
@@ -291,6 +292,12 @@ fn focus_info(state: State<'_, AppState>, paper_id: i64) -> Res<FocusInfo> {
 /// Create or refresh the Focus folder; returns its info.
 #[tauri::command]
 fn make_focus(state: State<'_, AppState>, paper_id: i64) -> Res<FocusInfo> {
+    // A Drive item needs its file on disk for the annotated copy.
+    let cloud = library::get_paper(&state.db.lock().unwrap(), paper_id)?.file_path.filter(|p| gdrive::parse_cloud(p).is_some());
+    if let Some(p) = cloud {
+        let cfg = gdrive::client(&state.db.lock().unwrap())?;
+        gdrive::local_copy(&state.drive, cfg.as_ref(), &p)?;
+    }
     let c = state.db.lock().unwrap();
     let root = focus::root(&c, &state.focus_default)?;
     focus::create(&c, paper_id, &root)?;
@@ -351,6 +358,20 @@ async fn drive_sign_in(app: tauri::AppHandle, state: State<'_, AppState>) -> Res
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// A local path for a library file: Google Drive items are downloaded on demand (and only the
+/// most recently opened ones are kept).
+#[tauri::command]
+async fn local_file(state: State<'_, AppState>, path: String) -> Res<String> {
+    if gdrive::parse_cloud(&path).is_none() {
+        return Ok(path);
+    }
+    let cfg = gdrive::client(&state.db.lock().unwrap())?;
+    let drive = state.drive.clone();
+    tauri::async_runtime::spawn_blocking(move || gdrive::local_copy(&drive, cfg.as_ref(), &path).map(|p| p.to_string_lossy().to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -574,6 +595,7 @@ fn init_state(data_dir: PathBuf, focus_default: PathBuf) -> Result<AppState, Box
         indexer.request_scan(f.id); // catch up on changes made while closed
     }
     let drive = Arc::new(gdrive::Drive::new(&data_dir));
+    gdrive::init_cache(&data_dir);
     Ok(AppState { db, drive, data_dir, ai_job: Default::default(), focus_default, indexer, watchers: Mutex::new(watchers) })
 }
 
@@ -664,6 +686,7 @@ pub fn run() {
             drive_set_client,
             drive_sign_in,
             drive_sign_out,
+            local_file,
             drive_folders,
             drive_add_folder,
             drive_remove_folder,

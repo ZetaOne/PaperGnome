@@ -126,6 +126,7 @@
   function copyExample() {
     navigator.clipboard?.writeText(example).then(() => { copied = true; setTimeout(() => (copied = false), 1500); });
   }
+  const fmtEta = (s: number) => (s < 45 ? "less than a minute left" : s < 90 ? "about 1 minute left" : `about ${Math.round(s / 60)} minutes left`);
   const fmtTime = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
   const engineName = (e: string) => (e === "codex" ? "Codex (ChatGPT)" : "Claude Code");
 </script>
@@ -206,7 +207,14 @@
         </footer>
       {:else if job?.running || (job?.log.length && !job?.error)}
         <section class="running">
-          <div class="spin-row"><span class="spinner"></span><b>{engineName(job.engine)} is reading your library…</b><span class="muted">{fmtTime(job.seconds)}</span></div>
+          <div class="spin-row"><span class="spinner"></span><b>{engineName(job.engine)} is organising {job.total} item{job.total === 1 ? "" : "s"}…</b></div>
+          <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(job.progress * 100)}>
+            <span style:width="{Math.max(3, job.progress * 100)}%"></span>
+          </div>
+          <div class="eta">
+            <span>{job.phase || "Starting"}</span>
+            <span class="muted">{Math.round(job.progress * 100)}% · {fmtTime(job.seconds)} so far{job.eta_seconds != null ? ` · ${fmtEta(job.eta_seconds)}` : ""}</span>
+          </div>
           <ol class="log">{#each job.log.slice(-12) as l}<li>{l}</li>{/each}</ol>
           <p class="muted small">It can only read: it has no access to your files or shell, and changes nothing. A large library can take a few minutes.</p>
         </section>
@@ -316,6 +324,9 @@
   .running .spin-row { display: flex; gap: 10px; align-items: center; }
   .spinner { width: 14px; height: 14px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  .bar { height: 10px; border-radius: 6px; background: var(--surface-2); overflow: hidden; margin: 14px 0 6px; }
+  .bar span { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, white)); transition: width 0.8s ease; }
+  .eta { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; flex-wrap: wrap; }
   .log { margin: 12px 0; padding-left: 20px; font-size: 13px; color: var(--text-muted); }
   .log li:last-child { color: var(--text); }
   .summary { margin: 0 0 4px; }

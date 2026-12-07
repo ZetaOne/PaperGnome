@@ -187,7 +187,7 @@
               {#each st.folders as f (f.id)}
                 <li>
                   <span class="fname">📁 {f.name}</span>
-                  <span class="muted small">{f.files} file{f.files === 1 ? "" : "s"}{f.last_sync ? ` · ${f.last_sync.slice(5, 16)}` : " · not synced yet"}</span>
+                  <span class="muted small">{f.files} item{f.files === 1 ? "" : "s"}{f.last_sync ? ` · ${f.last_sync.slice(5, 16)}` : " · not checked yet"}</span>
                   <button class="ghost x" title="Stop syncing (keeps downloaded files)" onclick={() => remove(f.id, f.name)}>✕</button>
                 </li>
               {/each}
@@ -202,13 +202,13 @@
           </div>
           {#if st.sync.running}
             <div class="progress"><span class="spinner"></span>
-              <span>{st.sync.folder ? `“${st.sync.folder}”: ` : ""}{st.sync.downloaded} downloaded · {st.sync.checked} checked</span>
+              <span>{st.sync.folder ? `“${st.sync.folder}”: ` : ""}{st.sync.downloaded} catalogued · {st.sync.checked} checked</span>
             </div>
             {#if st.sync.current}<p class="muted small cur">{st.sync.current}</p>{/if}
           {:else if st.sync.error}
             <p class="error">{st.sync.error}</p>
           {/if}
-          <p class="muted small">PDFs and e-books in these folders (and their sub-folders) are downloaded into your library at every start, and filed under <b>Google Drive › folder</b>. It's one-way: deleting in Drive doesn't delete here, and nothing is uploaded.</p>
+          <p class="muted small">Your files <b>stay in Google Drive</b>. PaperGnome reads each new PDF or e-book once (title, authors, first page) to catalogue it, then deletes its copy. New items appear under <b>Unfiled</b>, ready for <b>✨ Organise</b>. Opening one downloads it; only the {st.cache_keep} most recently opened stay on this computer{st.cache_files ? ` (now ${st.cache_files}, ${(st.cache_bytes / 1e6).toFixed(0)} MB)` : ""}. New files are picked up at every start. Nothing in your Drive is ever changed.</p>
         {/if}
       </section>
     {/if}

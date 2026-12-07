@@ -147,6 +147,13 @@ CREATE TABLE IF NOT EXISTS drive_files (
     local_path TEXT NOT NULL
 );
 
+-- First-page text kept for items whose file isn't on this computer (Google Drive), so AI
+-- organising can still read it.
+CREATE TABLE IF NOT EXISTS page_text (
+    paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,
+    text     TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

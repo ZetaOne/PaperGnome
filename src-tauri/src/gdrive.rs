@@ -6,8 +6,10 @@
 //! Scope is `drive.readonly`. The refresh token is kept in `google-drive.json` in the app data
 //! folder (owner-only permissions on Unix).
 //!
-//! Downloads go to `<library>/Google Drive/<folder>/<subfolders…>/file`, are indexed like any
-//! imported file, and are filed into the collection "Google Drive/<folder>".
+//! Cloud-first: a sync downloads each new file only long enough to catalogue it (metadata,
+//! first-page text for AI organising, content hash), then deletes the copy. Library items point
+//! at `gdrive:<fileId>/<name>`. Opening one downloads it into a small cache that keeps only the
+//! most recently opened files (25 by default), so Drive papers take almost no disk space.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -22,7 +24,7 @@ use serde_json::Value;
 
 use crate::db::Db;
 use crate::indexer::Indexer;
-use crate::library::{self, Res};
+use crate::library::Res;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -363,7 +365,7 @@ pub fn add_folder(c: &Connection, id: &str, name: &str) -> Res<()> {
     Ok(())
 }
 
-/// Stop syncing a folder. Files already downloaded stay in the library.
+/// Stop syncing a folder. Its items stay in the library (and still open from Drive).
 pub fn remove_folder(c: &Connection, id: &str) -> Res<()> {
     c.execute("DELETE FROM drive_files WHERE folder_id = ?", [id]).map_err(e)?;
     c.execute("DELETE FROM drive_folders WHERE id = ?", [id]).map_err(e)?;
@@ -480,56 +482,52 @@ fn chrono_now() -> String {
         .unwrap_or_default()
 }
 
-fn sync_inner(drive: &Drive, cfg: &ClientConfig, db: &Db, indexer: &Indexer) -> Res<()> {
-    let (folders, managed) = {
-        let c = db.lock().unwrap();
-        (synced(&c)?, library::managed_folder(&c)?.ok_or("Library folder is not set up")?)
-    };
-    let base = PathBuf::from(&managed.1).join("Google Drive");
-    let mut new_files: Vec<(String, String)> = vec![]; // (folder name, local path)
+fn sync_inner(drive: &Drive, cfg: &ClientConfig, db: &Db, _indexer: &Indexer) -> Res<()> {
+    let folders = synced(&db.lock().unwrap())?;
+    let work = cache_dir().join(".catalogue");
     for folder in &folders {
         bump(drive, |j| j.folder = Some(folder.name.clone()));
         let token = drive.access_token(cfg)?;
         let mut found = vec![];
         walk(&token, &folder.id, Path::new(""), &mut found, 0)?;
-        let known: HashMap<String, (String, String)> = {
+        let known: HashMap<String, String> = {
             let c = db.lock().unwrap();
-            let mut st = c.prepare("SELECT file_id, md5, local_path FROM drive_files WHERE folder_id = ?").map_err(e)?;
+            let mut st = c.prepare("SELECT file_id, md5 FROM drive_files WHERE folder_id = ?").map_err(e)?;
             let rows = st
-                .query_map([&folder.id], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, String>(2)?))))
+                .query_map([&folder.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                 .map_err(e)?
                 .collect::<Result<_, _>>()
                 .map_err(e)?;
             rows
         };
-        let root = base.join(safe(&folder.name));
         for f in found {
             bump(drive, |j| j.checked += 1);
-            if let Some((md5, path)) = known.get(&f.id) {
-                if *md5 == f.md5 && Path::new(path).exists() {
-                    bump(drive, |j| j.skipped += 1);
-                    continue;
-                }
+            if known.get(&f.id).is_some_and(|md5| *md5 == f.md5) {
+                bump(drive, |j| j.skipped += 1);
+                continue;
             }
             if f.size > MAX_FILE {
                 bump(drive, |j| j.failed += 1);
                 continue;
             }
-            let dest = known.get(&f.id).map(|(_, p)| PathBuf::from(p)).unwrap_or_else(|| root.join(&f.rel));
+            let name = f.rel.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file.pdf".into());
             bump(drive, |j| j.current = Some(f.rel.to_string_lossy().to_string()));
+            // Download to a scratch folder, catalogue, then delete: only metadata stays.
+            let tmp = work.join(&f.id).join(&name);
             let token = drive.access_token(cfg)?;
-            match download(&token, &f.id, &dest) {
+            let result = download(&token, &f.id, &tmp).and_then(|()| catalogue(db, &tmp, &f.id, &name));
+            let _ = std::fs::remove_dir_all(work.join(&f.id));
+            match result {
                 Ok(()) => {
-                    let p = dest.to_string_lossy().to_string();
                     db.lock()
                         .unwrap()
                         .execute(
                             "INSERT INTO drive_files(file_id, folder_id, md5, modified, local_path) VALUES (?1, ?2, ?3, ?4, ?5)
                              ON CONFLICT(file_id) DO UPDATE SET folder_id = ?2, md5 = ?3, modified = ?4, local_path = ?5",
-                            params![f.id, folder.id, f.md5, f.modified, p],
+                            params![f.id, folder.id, f.md5, f.modified, cloud_path(&f.id, &name)],
                         )
                         .map_err(e)?;
-                    new_files.push((folder.name.clone(), p));
+                    forget_cached(&f.id); // a changed file must be fetched again when opened
                     bump(drive, |j| j.downloaded += 1);
                 }
                 Err(err) => {
@@ -543,18 +541,168 @@ fn sync_inner(drive: &Drive, cfg: &ClientConfig, db: &Db, indexer: &Indexer) -> 
             .execute("UPDATE drive_folders SET last_sync = datetime('now', 'localtime') WHERE id = ?", [&folder.id])
             .map_err(e)?;
     }
-    if !new_files.is_empty() {
-        bump(drive, |j| j.current = Some("Indexing…".into()));
-        indexer.scan(managed.0)?;
+    Ok(())
+}
+
+// ---- cloud items: cataloguing, on-demand download, small cache -------------------------------------------
+
+static CACHE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// How many opened Drive files stay on disk.
+pub const CACHE_KEEP: usize = 25;
+
+pub fn init_cache(data_dir: &Path) {
+    let _ = CACHE_DIR.set(data_dir.join("drive-cache"));
+}
+
+fn cache_dir() -> PathBuf {
+    CACHE_DIR.get().cloned().unwrap_or_else(|| std::env::temp_dir().join("papergnome-drive-cache"))
+}
+
+pub fn cloud_path(file_id: &str, name: &str) -> String {
+    format!("gdrive:{file_id}/{name}")
+}
+
+/// `gdrive:<id>/<name>` -> (id, name)
+pub fn parse_cloud(path: &str) -> Option<(&str, &str)> {
+    path.strip_prefix("gdrive:")?.split_once('/')
+}
+
+fn cache_file(file_id: &str, name: &str) -> PathBuf {
+    cache_dir().join(file_id).join(safe(name))
+}
+
+/// The local copy of a Drive item if it is in the cache.
+pub fn cached(path: &str) -> Option<PathBuf> {
+    let (id, name) = parse_cloud(path)?;
+    let p = cache_file(id, name);
+    p.exists().then_some(p)
+}
+
+pub fn is_cache_path(p: &Path) -> bool {
+    p.starts_with(cache_dir())
+}
+
+fn forget_cached(file_id: &str) {
+    let _ = std::fs::remove_dir_all(cache_dir().join(file_id));
+}
+
+/// Record a downloaded Drive file in the library (deduplicating against local copies and
+/// hidden files), keeping its metadata and first-page text but not the file.
+fn catalogue(db: &Db, tmp: &Path, file_id: &str, name: &str) -> Res<()> {
+    let digest = crate::indexer::sha256_file(tmp).map_err(|x| x.to_string())?;
+    let size = std::fs::metadata(tmp).map(|m| m.len() as i64).unwrap_or(0);
+    let path = cloud_path(file_id, name);
+    let format = crate::extract::format_of(Path::new(name)).unwrap_or_else(|| "pdf".into());
+    let old_pid: Option<i64>;
+    {
         let c = db.lock().unwrap();
-        for (folder, path) in &new_files {
-            if let Some(pid) = library::paper_for_path(&c, path)? {
-                let col = library::ensure_collection_path(&c, &format!("Google Drive/{}", safe(folder).replace('/', "_")))?;
-                library::add_to_collection(&c, col, &[pid])?;
+        // Changed in Drive: drop the old record of this cloud file first, but keep its item
+        // (and with it collections, highlights and notes) for the new version.
+        old_pid = c
+            .query_row("SELECT paper_id FROM files WHERE path LIKE ? AND paper_id IS NOT NULL", [format!("gdrive:{file_id}/%")], |r| r.get(0))
+            .ok();
+        c.execute("DELETE FROM files WHERE path LIKE ?", [format!("gdrive:{file_id}/%")]).map_err(e)?;
+        let hidden = c.query_row("SELECT 1 FROM ignored_hashes WHERE sha256 = ?", [&digest], |_| Ok(())).is_ok();
+        if hidden {
+            c.execute(
+                "INSERT INTO files(paper_id, folder_id, path, format, sha256, size, mtime, ignored) VALUES (NULL, NULL, ?, ?, ?, ?, 0, 1)",
+                params![path, format, digest, size],
+            )
+            .map_err(e)?;
+            return Ok(());
+        }
+        let same: Option<Option<i64>> =
+            c.query_row("SELECT paper_id FROM files WHERE sha256 = ? AND ignored = 0 ORDER BY id LIMIT 1", [&digest], |r| r.get(0)).ok();
+        if let Some(Some(pid)) = same {
+            // Already in the library (e.g. a local copy): link the Drive copy to the same item.
+            c.execute(
+                "INSERT INTO files(paper_id, folder_id, path, format, sha256, size, mtime) VALUES (?, NULL, ?, ?, ?, ?, 0)",
+                params![pid, path, format, digest, size],
+            )
+            .map_err(e)?;
+            return Ok(());
+        }
+    }
+    let ex = crate::extract::extract(tmp);
+    let text = crate::extract::first_page_text(tmp, 4000);
+    let c = db.lock().unwrap();
+    let mut pid: Option<i64> = None;
+    if let Some(doi) = &ex.doi {
+        pid = c.query_row("SELECT id FROM papers WHERE doi = ?", [doi], |r| r.get(0)).ok();
+    }
+    if let (None, Some(isbn)) = (pid, &ex.isbn) {
+        pid = c.query_row("SELECT id FROM papers WHERE isbn = ?", [isbn], |r| r.get(0)).ok();
+    }
+    let pid = match pid.or(old_pid) {
+        Some(id) => id,
+        None => {
+            c.execute(
+                "INSERT INTO papers(kind, title, authors, doi, arxiv_id, isbn, publisher, year, pages) VALUES (?,?,?,?,?,?,?,?,?)",
+                params![
+                    ex.kind.as_str(), ex.title, serde_json::to_string(&ex.authors).unwrap_or_else(|_| "[]".into()),
+                    ex.doi, ex.arxiv_id, ex.isbn, ex.publisher, ex.year, ex.pages
+                ],
+            )
+            .map_err(e)?;
+            c.last_insert_rowid()
+        }
+    };
+    c.execute(
+        "INSERT INTO files(paper_id, folder_id, path, format, sha256, size, mtime) VALUES (?, NULL, ?, ?, ?, ?, 0)",
+        params![pid, path, ex.format, digest, size],
+    )
+    .map_err(e)?;
+    if let Some(t) = text {
+        c.execute("INSERT OR REPLACE INTO page_text(paper_id, text) VALUES (?, ?)", params![pid, t]).map_err(e)?;
+    }
+    Ok(())
+}
+
+/// A local file for `path`: itself for ordinary files; for Drive items, the cached copy,
+/// downloading it first if needed. Keeps only the CACHE_KEEP most recently used downloads.
+pub fn local_copy(drive: &Drive, cfg: Option<&ClientConfig>, path: &str) -> Res<PathBuf> {
+    let Some((id, name)) = parse_cloud(path) else { return Ok(PathBuf::from(path)) };
+    let dest = cache_file(id, name);
+    if !dest.exists() {
+        let cfg = cfg.ok_or("Set up Google sign-in to open files from Google Drive")?;
+        let token = drive.access_token(cfg)?;
+        download(&token, id, &dest)?;
+    }
+    // Touch the folder so "recently used" survives reboots without a database.
+    let _ = std::fs::write(cache_dir().join(id).join(".used"), b"");
+    prune_cache(CACHE_KEEP);
+    Ok(dest)
+}
+
+/// Delete all but the `keep` most recently opened Drive downloads.
+pub fn prune_cache(keep: usize) {
+    let Ok(rd) = std::fs::read_dir(cache_dir()) else { return };
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter(|d| d.path().is_dir() && !d.file_name().to_string_lossy().starts_with('.'))
+        .map(|d| {
+            let used = std::fs::metadata(d.path().join(".used")).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            (used, d.path())
+        })
+        .collect();
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, d) in dirs.into_iter().skip(keep) {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+pub fn cache_usage() -> (usize, u64) {
+    let mut n = 0;
+    let mut bytes = 0;
+    if let Ok(rd) = std::fs::read_dir(cache_dir()) {
+        for d in rd.flatten().filter(|d| d.path().is_dir() && !d.file_name().to_string_lossy().starts_with('.')) {
+            n += 1;
+            for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                bytes += f.metadata().map(|m| m.len()).unwrap_or(0);
             }
         }
     }
-    Ok(())
+    (n, bytes)
 }
 
 // ---- status for the UI ------------------------------------------------------------------------------------
@@ -570,6 +718,10 @@ pub struct DriveStatus {
     pub name: String,
     pub folders: Vec<SyncedFolder>,
     pub sync: SyncStatus,
+    /// Opened Drive files kept on disk: (count, bytes) and the limit.
+    pub cache_files: usize,
+    pub cache_bytes: u64,
+    pub cache_keep: usize,
 }
 
 pub fn status(drive: &Drive, c: &Connection) -> Res<DriveStatus> {
@@ -585,6 +737,9 @@ pub fn status(drive: &Drive, c: &Connection) -> Res<DriveStatus> {
         name: t.map(|t| t.name).unwrap_or_default(),
         folders: synced(c)?,
         sync: drive.job.lock().unwrap().clone(),
+        cache_files: cache_usage().0,
+        cache_bytes: cache_usage().1,
+        cache_keep: CACHE_KEEP,
     })
 }
 
@@ -618,6 +773,41 @@ mod tests {
         assert_eq!((s.len(), s[0].files), (1, 1));
         remove_folder(&c, "F1").unwrap();
         assert!(synced(&c).unwrap().is_empty());
+    }
+
+    #[test]
+    fn catalogue_and_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_cache(tmp.path());
+        let db = crate::db::open_in_memory().unwrap();
+        let f = tmp.path().join("in").join("Buck 1991.pdf");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, crate::library::tests::pdf_bytes("Odorant receptors", "Linda Buck", "x")).unwrap();
+        catalogue(&db, &f, "FILE1", "Buck 1991.pdf").unwrap();
+        catalogue(&db, &f, "FILE1", "Buck 1991.pdf").unwrap(); // changed/re-synced: no duplicates
+        catalogue(&db, &f, "FILE2", "copy.pdf").unwrap(); // same content elsewhere in Drive
+        let c = db.lock().unwrap();
+        let papers: i64 = c.query_row("SELECT count(*) FROM papers", [], |r| r.get(0)).unwrap();
+        let files: i64 = c.query_row("SELECT count(*) FROM files WHERE path LIKE 'gdrive:%'", [], |r| r.get(0)).unwrap();
+        assert_eq!((papers, files), (1, 2));
+        let p = crate::library::get_paper(&c, 1).unwrap();
+        assert!(p.file_path.unwrap().starts_with("gdrive:FILE1/") && !p.missing);
+        let t: String = c.query_row("SELECT text FROM page_text WHERE paper_id = 1", [], |r| r.get(0)).unwrap_or_default();
+        let _ = t; // text extraction depends on the PDF; presence is optional
+        drop(c);
+        // Cache: only the most recent `keep` survive.
+        for i in 0..4 {
+            let d = cache_dir().join(format!("F{i}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("a.pdf"), b"x").unwrap();
+            std::fs::write(d.join(".used"), b"").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        prune_cache(2);
+        assert_eq!(cache_usage().0, 2);
+        assert!(cache_dir().join("F3").exists() && !cache_dir().join("F0").exists());
+        assert_eq!(parse_cloud("gdrive:ID/a b.pdf"), Some(("ID", "a b.pdf")));
+        assert!(local_copy(&Drive::new(tmp.path()), None, "/x/y.pdf").unwrap().ends_with("y.pdf"));
     }
 
     #[test]

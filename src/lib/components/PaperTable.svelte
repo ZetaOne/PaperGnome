@@ -45,6 +45,7 @@
         {#if p.kind === "book"}<span class="kind" title="Book" aria-label="Book">📚</span>{/if}
         {p.title}
         {#if p.format && p.format !== "pdf"}<span class="tag fmt">{p.format.toUpperCase()}</span>{/if}
+        {#if p.file_path?.startsWith("gdrive:")}<span class="cloud" title="In Google Drive: downloaded when you open it">☁</span>{/if}
         {#if p.missing}<span class="tag warn">file missing</span>{/if}
         {#if (p.file_count ?? 0) > 1}<span class="tag">{p.file_count} copies</span>{/if}
       </span>
@@ -87,4 +88,5 @@
   .compact .authors { grid-column: 1; grid-row: 2; font-size: 12px; }
   .compact .row > :nth-child(3) { display: none; }
   .compact .stars { grid-column: 2; grid-row: 1 / span 2; }
+  .cloud { margin-left: 6px; color: var(--accent); font-size: 12px; }
 </style>

@@ -56,7 +56,7 @@ PaperGnome can't sign in to Claude.ai or ChatGPT itself, because those services 
 **In the app**
 1. Install [Claude Code](https://claude.com/claude-code) or Codex (ChatGPT's coding tool) and sign in once in a terminal (`claude` or `codex`).
 2. In PaperGnome, press **✨ Organise**, choose *Unfiled items*, *The whole library* or *One collection*, and optionally say what you work on.
-3. The AI gets **read-only** access to your library: no shell, no file access, and it can't change anything. It reads titles, authors and the first page of unclear items, then sends back a plan.
+3. A progress bar shows how far it is, with an estimate of the time left. The AI gets **read-only** access to your library: no shell, no file access, and it can't change anything. It reads titles, authors and the first page of unclear items, then sends back a plan.
 4. Review the plan: untick any collection or paper. Hiding personal files is opt-in. Press **Apply**.
 
 **From the Claude app, Claude Code or Codex**
@@ -152,9 +152,10 @@ The data comes from [OpenAlex](https://openalex.org) (with Crossref as a backup)
 
 Keep papers in Google Drive? Click **☁ Google Drive** in the sidebar, then **Sign in with Google**. Your browser opens Google's page; pick your account, press **Allow**, and you're done. Then **Add a Drive folder**: browse *My Drive* or *Shared with me*, and press **Sync** on the folders that hold your papers.
 
-- Every PDF and e-book in those folders (and their sub-folders) is downloaded into your library, keeping Drive's folder structure, and filed under **Google Drive › folder**.
+- **Your files stay in Drive.** PaperGnome reads each new PDF or e-book once (title, authors, first page) to catalogue it, then deletes its copy. The items appear under **Unfiled** with a ☁ badge, ready for **✨ Organise**.
+- **Opening downloads it.** Only the 25 most recently opened Drive files are kept on your computer, so a large Drive takes almost no disk space. **Open in Drive** opens the file in your browser instead.
 - PaperGnome checks for new or changed files **every time it starts**, or when you press **↻ Sync now**.
-- **Read-only and one-way:** nothing in your Drive is changed, and deleting a file in Drive doesn't delete your copy.
+- **Read-only:** nothing in your Drive is ever changed.
 
 <details><summary>First time: create your free Google "app ID" (about 10 minutes, once)</summary>
 
